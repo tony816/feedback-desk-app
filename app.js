@@ -224,6 +224,14 @@ function addMarkdown(md, srcName) {
   leaveSample();
   addHtml(markdownToHtml(md), srcName || `붙여 넣은 글 ${++state.src}`);
 }
+/** 클립보드 글을 구별하는 짧은 표: 같은 글을 두 번 새 작업으로 열지 않으려고 */
+const clipKey = (t) => { const n = norm(t || ''); return n.length + ':' + n.slice(0, 300); };
+/** 클립보드에서 가져온 글을 넣고, 이 작업이 어떤 글에서 왔는지 적어 둔다 */
+function addClip(t) {
+  addMarkdown(t);
+  state.clips = [...(state.clips || []), clipKey(t)].slice(-5);
+  persistSoon();
+}
 
 async function addImageFile(file) {
   leaveSample();
@@ -1513,14 +1521,20 @@ async function pasteFromClipboard() {
   try {
     if (window.desk?.readClipboardText) {
       const t = await window.desk.readClipboardText();
-      if (t.trim()) return addMarkdown(t);
+      if (t.trim()) return addClip(t);
+      // 글이 없으면 그림(화면 캡처·복사한 그림)을 본다
+      const url = await window.desk.readClipboardImage?.().catch(() => '');
+      if (url) {
+        const blob = await (await fetch(url)).blob();
+        return addImageFile(new File([blob], '붙여 넣은 그림', { type: blob.type || 'image/png' }));
+      }
     }
     if (navigator.clipboard?.read) {
       const items = await navigator.clipboard.read();
       for (const it of items) {
         if (it.types.includes('text/plain')) {
           const t = await (await it.getType('text/plain')).text();
-          if (t.trim()) return addMarkdown(t);
+          if (t.trim()) return addClip(t);
         }
         const imgType = it.types.find((ty) => ty.startsWith('image/'));
         if (imgType) {
@@ -1546,11 +1560,14 @@ function showManual() {
   window.scrollTo({ top: 0 });
 }
 
+// Ctrl+V·길게 눌러 붙여 넣기: 그림도 받는다. 메모 칸에서는 글만(그림은 무시), 붙여 넣기 칸에서는 그림도.
 document.addEventListener('paste', (e) => {
-  if (e.target.closest?.('input, textarea')) return;
   const dt = e.clipboardData;
   if (!dt) return;
-  const files = [...dt.files];
+  let files = [...dt.files];
+  if (!files.length) files = [...dt.items].filter((i) => i.kind === 'file').map((i) => i.getAsFile()).filter(Boolean);
+  files = files.map((f) => (f.name ? f : new File([f], '붙여 넣은 그림', { type: f.type })));
+  if (e.target.closest?.('input, textarea') && !(files.length && e.target.id === 'manual-text')) return;
   e.preventDefault();
   if (files.length) return void addFiles(files);
   const t = dt.getData('text/plain');
@@ -1610,9 +1627,10 @@ let saveTimer;
 function persistSoon() { clearTimeout(saveTimer); saveTimer = setTimeout(persist, 400); }
 /** 작업 이름: 넣은 파일 이름, 없으면 첫 글 몇 자 */
 function workTitle() {
-  const srcs = [...new Set([...doc.children].map((c) => c.dataset.src).filter(Boolean))];
+  const srcs = [...new Set([...doc.children].map((c) => c.dataset.src).filter((s) => s && !s.startsWith('붙여 넣은 글')))];
   if (srcs.length) return clip(srcs[0], 24) + (srcs.length > 1 ? ` 외 ${srcs.length - 1}` : '');
-  return clip(textOf(doc), 24) || '이름 없는 작업';
+  const first = [...doc.children].map((c) => norm(c.textContent || '')).find(Boolean); // 붙여 넣은 글은 첫 줄(제목)로
+  return clip(first || '', 24) || '이름 없는 작업';
 }
 async function persist() {
   try {
@@ -1764,19 +1782,24 @@ $('history').addEventListener('click', (e) => { if (e.target.id === 'history') $
 $('sheet').addEventListener('click', (e) => { if (e.target.id === 'sheet') $('sheet').hidden = true; });
 
 // ───────────────────────── 시작 ─────────────────────────
+/** PC 앱: 창을 닫으면 그 작업은 거기서 끝. 열 때마다 새로 시작하고, 하던 작업은 [이어서 하기]로 연다.
+ *  열자마자 방금 복사한 AI 답을 올려 둔다(왕복 줄이기). 단, 우리가 [복사]한 글이나
+ *  지난 작업을 만든 그 글이 아직 클립보드에 남아 있으면 다시 넣지 않는다. */
+async function startDesktop() {
+  const last = await loadCurrent().catch(() => null);
+  if (last?.html && !last.id) { showWork(last); return; } // 옛 판에서 옮겨 온 작업: 그대로 이어서
+  const t = await window.desk.readClipboardText().catch(() => '');
+  const seen = new Set([...(last?.state?.clips || []), last?.state?.exported && clipKey(last.state.exported)]);
+  if (t && t.trim() && !seen.has(clipKey(t))) addClip(t);
+  if (!last?.html) return;
+  const title = (await listWorks().catch(() => [])).find((m) => m.id === last.id)?.title || '지난 작업';
+  toast(`"${title}" 이어서 할 수 있어요`, '이어서 하기', () => openWork(last.id), 7000);
+}
+
 (async function start() {
-  const restored = await restore();
+  if (window.desk?.readClipboardText) await startDesktop();
+  else await restore(); // 아이폰 등: 다른 앱에 다녀오면 페이지가 새로 열리므로 하던 작업을 그대로 이어서 보여 준다
   afterChange();
-  // PC 앱은 열자마자 방금 복사한 AI 답을 올려 둔다(왕복 줄이기).
-  // 하던 작업이 있어도, 그걸 이미 [복사]해 보냈고 클립보드에 다른 글(AI 답)이 있으면 새 작업으로 연다.
-  if (window.desk?.readClipboardText && (!restored || state.exported)) {
-    const t = await window.desk.readClipboardText().catch(() => '');
-    if (t && t.trim() && norm(t) !== norm(state.exported || '')) {
-      if (restored) await newWork();
-      addMarkdown(t);
-      if (restored) toast('복사해 온 답을 새 작업으로 열었어요', '지난 작업', showHistory, 6000);
-    }
-  }
   if (!doc.children.length) loadSample();
   if ('serviceWorker' in navigator && location.protocol.startsWith('http') && !/localhost|127\.0\.0\.1/.test(location.hostname)) {
     navigator.serviceWorker.register('sw.js').catch(() => {});

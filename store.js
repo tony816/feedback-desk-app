@@ -61,6 +61,18 @@ export async function deleteWork(id) {
     tx.onerror = () => { db.close(); reject(tx.error); };
   });
 }
+/** 지난 작업을 모두 지운다 */
+export async function clearWorks() {
+  const db = await open();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    const s = tx.objectStore(STORE);
+    const g = s.get(IDX);
+    g.onsuccess = () => { for (const m of g.result || []) s.delete('w:' + m.id); s.delete(IDX); s.delete(CUR); };
+    tx.oncomplete = () => { db.close(); resolve(); };
+    tx.onerror = () => { db.close(); reject(tx.error); };
+  });
+}
 /** 앱을 열 때 이어서 보여 줄 작업. 앞 판('work' 하나만 두던 때)의 작업도 옮겨 온다. */
 export async function loadCurrent() {
   const id = await run('readonly', (s) => s.get(CUR));

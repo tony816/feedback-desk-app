@@ -1,7 +1,7 @@
 // 피드백 작업대: 넣기 → 탭으로 짚고 손잡이로 늘이기·줄이기 → 메모 → 길게 눌러 순서 바꾸기 → 묶음 복사
 import { chunkWords, splitSentences, splitWords } from './segment.js';
 import { markdownToHtml, docxToHtml, imageToDataUrl, pdfToPages } from './loaders.js';
-import { saveWork, loadWork, loadCurrent, listWorks, setCurrent, deleteWork } from './store.js';
+import { saveWork, loadWork, loadCurrent, listWorks, setCurrent, deleteWork, clearWorks } from './store.js';
 
 const $ = (id) => document.getElementById(id);
 const doc = $('doc');
@@ -1674,9 +1674,18 @@ async function newWork() {
 }
 async function resetAll() {
   const had = doc.children.length && !state.sample;
-  await newWork();
-  loadSample();
+  await newWork(); // 빈 화면으로. 샘플은 처음 쓸 때만 보인다
+  refreshHistoryLink();
   if (had) toast('지금 작업은 [지난 작업]에 남겨 뒀어요', '지난 작업', showHistory, 5000);
+}
+/** 빈 화면의 [지난 작업 이어서 하기]: 저장된 작업이 있을 때만 */
+async function refreshHistoryLink() {
+  const n = (await listWorks().catch(() => [])).length;
+  $('big-history').hidden = !n || !!state.sample;
+}
+/** 지금 화면의 작업이 지워졌을 때: 빈 화면으로 */
+function blankAfterDelete() {
+  clearSel(); doc.replaceChildren(); state = freshState(); lastBundle = ''; lastImage = null; afterChange();
 }
 
 // ── 지난 작업 ──
@@ -1707,15 +1716,37 @@ async function showHistory() {
     del.setAttribute('aria-label', `${m.title} 지우기`);
     del.textContent = '지우기';
     del.onclick = async () => {
-      if (!confirm(`"${m.title}"을(를) 지울까요? 되돌릴 수 없어요.`)) return;
+      // 바로 지우고 [되돌리기]를 준다(하나씩 지울 때마다 묻지 않는다)
+      clearTimeout(saveTimer);
+      const w = await loadWork(m.id).catch(() => null);
+      const wasCur = m.id === state.wid;
       await deleteWork(m.id);
-      if (m.id === state.wid) { clearSel(); doc.replaceChildren(); state = freshState(); afterChange(); loadSample(); }
-      showHistory();
+      if (wasCur) blankAfterDelete();
+      await showHistory();
+      refreshHistoryLink();
+      toast(`"${m.title}" 지웠어요`, '되돌리기', async () => {
+        if (!w) return;
+        await saveWork({ id: m.id, html: w.html, state: w.state, meta: { title: m.title, at: m.at, n: m.n } });
+        if (wasCur) showWork(w); else await setCurrent(state.wid || null);
+        refreshHistoryLink();
+        if (!$('history').hidden) showHistory();
+      }, 6000);
     };
     li.append(open, del);
     list.append(li);
   }
   $('history').hidden = false;
+}
+async function clearHistory() {
+  const works = await listWorks().catch(() => []);
+  if (!works.length) return;
+  if (!confirm(`지난 작업 ${works.length}개를 모두 지울까요? 되돌릴 수 없어요.`)) return;
+  clearTimeout(saveTimer);
+  await clearWorks();
+  if (state.wid) blankAfterDelete();
+  $('history').hidden = true;
+  refreshHistoryLink();
+  toast('지난 작업을 모두 지웠어요');
 }
 async function openWork(id) {
   $('history').hidden = true;
@@ -1778,6 +1809,8 @@ reason.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isCompos
 $('sheet-close').onclick = () => { $('sheet').hidden = true; };
 $('sheet-img-copy').onclick = copyMarkedImage;
 $('history-close').onclick = () => { $('history').hidden = true; };
+$('history-clear').onclick = clearHistory;
+$('big-history').onclick = showHistory;
 $('history').addEventListener('click', (e) => { if (e.target.id === 'history') $('history').hidden = true; });
 $('sheet').addEventListener('click', (e) => { if (e.target.id === 'sheet') $('sheet').hidden = true; });
 
@@ -1800,7 +1833,11 @@ async function startDesktop() {
   if (window.desk?.readClipboardText) await startDesktop();
   else await restore(); // 아이폰 등: 다른 앱에 다녀오면 페이지가 새로 열리므로 하던 작업을 그대로 이어서 보여 준다
   afterChange();
-  if (!doc.children.length) loadSample();
+  // 연습용 샘플은 처음 쓸 때 한 번만(저장된 작업도 없고 샘플을 본 적도 없을 때). 그 뒤로는 빈 화면.
+  let seen = true;
+  try { seen = !!localStorage.getItem('desk-sample-seen'); localStorage.setItem('desk-sample-seen', '1'); } catch {}
+  if (!doc.children.length && !seen && !(await listWorks().catch(() => [])).length) await loadSample();
+  refreshHistoryLink();
   if ('serviceWorker' in navigator && location.protocol.startsWith('http') && !/localhost|127\.0\.0\.1/.test(location.hostname)) {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }

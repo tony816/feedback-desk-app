@@ -49,6 +49,10 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l5 5L20 6"/></svg>
       <span id="applied-label">변경 적용해 보기</span>
     </button>
+    <button role="menuitem" data-act="history">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg>
+      <span>지난 작업<small>이어서 하기</small></span>
+    </button>
     <button role="menuitem" data-act="new" class="danger">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></svg>
       <span>새로 시작</span>
@@ -101,6 +105,15 @@
         <div class="row"><strong>표시한 그림</strong><span class="grow"></span><button id="sheet-img-copy" class="quiet">그림 복사</button></div>
         <img alt="영역을 번호로 표시한 그림">
       </div>
+    </div>
+  </div>
+
+  <div id="history" hidden>
+    <div class="sheet-body">
+      <div class="row"><strong>지난 작업</strong><span class="grow"></span><button id="history-close" class="quiet">닫기</button></div>
+      <ul id="history-list"></ul>
+      <p id="history-empty" class="hist-note" hidden>아직 저장된 작업이 없어요.</p>
+      <p class="hist-note">작업은 이 기기 안에만 저장돼요. 최근 30개까지 남아요.</p>
     </div>
   </div>
 

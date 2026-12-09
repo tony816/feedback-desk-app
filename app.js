@@ -1,7 +1,7 @@
 // 피드백 작업대: 넣기 → 탭으로 짚고 손잡이로 늘이기·줄이기 → 메모 → 길게 눌러 순서 바꾸기 → 묶음 복사
 import { chunkWords, splitSentences, splitWords } from './segment.js';
 import { markdownToHtml, docxToHtml, imageToDataUrl, pdfToPages } from './loaders.js';
-import { saveWork, loadWork, clearWork } from './store.js';
+import { saveWork, loadWork, loadCurrent, listWorks, setCurrent, deleteWork } from './store.js';
 
 const $ = (id) => document.getElementById(id);
 const doc = $('doc');
@@ -1351,7 +1351,8 @@ async function exportBundle() {
   if (ok) {
     if (lastImage) toast('글을 복사했어요. 붙여 넣은 뒤 표시한 그림도 붙여 넣으세요', '그림 복사', copyMarkedImage, 15000);
     else toast('복사했어요. AI 채팅에 붙여 넣으세요', '보기', showSheet, 6000);
-    await clearWork(); // 내보낸 뒤에는 저장하지 않는다(⑥)
+    state.exported = lastBundle; // PC 앱: 다음에 열 때 AI 답을 복사해 왔으면 새 작업으로(지금 작업은 지난 작업에 남음)
+    persistSoon();
   } else showSheet();
 }
 function showSheet() {
@@ -1607,40 +1608,112 @@ function afterChange() {
 
 let saveTimer;
 function persistSoon() { clearTimeout(saveTimer); saveTimer = setTimeout(persist, 400); }
+/** 작업 이름: 넣은 파일 이름, 없으면 첫 글 몇 자 */
+function workTitle() {
+  const srcs = [...new Set([...doc.children].map((c) => c.dataset.src).filter(Boolean))];
+  if (srcs.length) return clip(srcs[0], 24) + (srcs.length > 1 ? ` 외 ${srcs.length - 1}` : '');
+  return clip(textOf(doc), 24) || '이름 없는 작업';
+}
 async function persist() {
   try {
-    if (!doc.children.length || state.sample) return void (await clearWork());
+    if (state.sample) return;
+    if (!doc.children.length) return void (await setCurrent(null)); // 지난 작업은 지우지 않는다
+    state.wid ||= 'w' + Date.now().toString(36);
     const c = doc.cloneNode(true);
     c.querySelectorAll('.hl, .hl-whole, .drag-src').forEach((e) => e.classList.remove('hl', 'hl-whole', 'drag-src'));
     c.querySelectorAll('.box.live').forEach((e) => e.remove());
-    await saveWork({ v: 1, html: c.innerHTML, state });
-  } catch (err) { console.warn('임시 보관 실패', err); }
+    await saveWork({ id: state.wid, html: c.innerHTML, state, meta: { title: workTitle(), at: Date.now(), n: state.feedback.length + state.ops.length } });
+  } catch (err) { console.warn('저장 실패', err); }
 }
-
+function showWork(w) {
+  clearSel();
+  doc.innerHTML = w.html;
+  state = { ...freshState(), ...w.state };
+  lastBundle = '';
+  lastImage = null;
+  afterChange();
+}
 async function restore() {
   try {
-    const w = await loadWork();
+    const w = await loadCurrent();
     if (!w?.html) return false;
-    doc.innerHTML = w.html;
-    state = { ...freshState(), ...w.state };
-    afterChange();
-    toast('하던 작업을 이어서 보여 드려요', '새로 시작', resetAll, 5000);
+    showWork(w);
+    toast('하던 작업을 이어서 보여 드려요', '지난 작업', showHistory, 5000);
     return true;
   } catch { return false; }
 }
-
-async function resetAll() {
+/** 빈 작업으로: 지금 작업은 지난 작업 목록에 그대로 남는다 */
+async function newWork() {
+  clearTimeout(saveTimer);
+  await persist();
   clearSel();
   doc.replaceChildren();
   state = freshState();
-  await clearWork();
+  lastBundle = '';
+  lastImage = null;
+  await setCurrent(null);
   afterChange();
+}
+async function resetAll() {
+  const had = doc.children.length && !state.sample;
+  await newWork();
   loadSample();
+  if (had) toast('지금 작업은 [지난 작업]에 남겨 뒀어요', '지난 작업', showHistory, 5000);
+}
+
+// ── 지난 작업 ──
+const when = (t) => {
+  const d = new Date(t), now = new Date();
+  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return d.toDateString() === now.toDateString() ? `오늘 ${hm}` : `${d.getMonth() + 1}월 ${d.getDate()}일 ${hm}`;
+};
+async function showHistory() {
+  clearTimeout(saveTimer);
+  await persist();
+  const list = $('history-list');
+  list.replaceChildren();
+  const works = await listWorks().catch(() => []);
+  $('history-empty').hidden = works.length > 0;
+  for (const m of works) {
+    const li = document.createElement('li');
+    const open = document.createElement('button');
+    open.className = 'hist-open';
+    const t = document.createElement('b');
+    t.textContent = m.title;
+    const sub = document.createElement('small');
+    sub.textContent = `${when(m.at)} · 피드백 ${m.n}${m.id === state.wid ? ' · 지금 작업' : ''}`;
+    open.append(t, sub);
+    open.onclick = () => openWork(m.id);
+    const del = document.createElement('button');
+    del.className = 'hist-del quiet';
+    del.setAttribute('aria-label', `${m.title} 지우기`);
+    del.textContent = '지우기';
+    del.onclick = async () => {
+      if (!confirm(`"${m.title}"을(를) 지울까요? 되돌릴 수 없어요.`)) return;
+      await deleteWork(m.id);
+      if (m.id === state.wid) { clearSel(); doc.replaceChildren(); state = freshState(); afterChange(); loadSample(); }
+      showHistory();
+    };
+    li.append(open, del);
+    list.append(li);
+  }
+  $('history').hidden = false;
+}
+async function openWork(id) {
+  $('history').hidden = true;
+  if (id === state.wid) return;
+  clearTimeout(saveTimer);
+  await persist();
+  const w = await loadWork(id);
+  if (!w?.html) return toast('그 작업을 못 열었어요');
+  showWork(w);
+  await setCurrent(id);
+  toast(`"${workTitle()}" 이어서 해요`, null, null, 2600);
 }
 
 // ───────────────────────── 버튼 연결 ─────────────────────────
 const attach = () => $('file').click();
-const startOver = () => { if (!doc.children.length || state.sample || confirm('지금 작업을 지우고 새로 시작할까요?')) resetAll(); };
+const startOver = () => resetAll(); // 지금 작업은 지난 작업에 남으니 묻지 않는다
 $('big-paste').onclick = pasteFromClipboard;
 $('big-attach').onclick = attach;
 $('file').onchange = (e) => { const fs = [...e.target.files]; e.target.value = ''; addFiles(fs); };
@@ -1670,7 +1743,7 @@ function toggleApplied() {
   $('applied-label').textContent = on ? '변경 표시로 보기' : '변경 적용해 보기';
   requestAnimationFrame(placeHandles);
 }
-const ACTS = { paste: pasteFromClipboard, attach, sheet: () => showSheet(), applied: toggleApplied, new: startOver };
+const ACTS = { paste: pasteFromClipboard, attach, sheet: () => showSheet(), applied: toggleApplied, history: showHistory, new: startOver };
 document.querySelectorAll('.menu [data-act]').forEach((btn) => {
   btn.onclick = () => { closeMenus(); ACTS[btn.dataset.act](); };
 });
@@ -1686,6 +1759,8 @@ memo.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposin
 reason.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); saveSel(); } });
 $('sheet-close').onclick = () => { $('sheet').hidden = true; };
 $('sheet-img-copy').onclick = copyMarkedImage;
+$('history-close').onclick = () => { $('history').hidden = true; };
+$('history').addEventListener('click', (e) => { if (e.target.id === 'history') $('history').hidden = true; });
 $('sheet').addEventListener('click', (e) => { if (e.target.id === 'sheet') $('sheet').hidden = true; });
 
 // ───────────────────────── 시작 ─────────────────────────
@@ -1693,9 +1768,14 @@ $('sheet').addEventListener('click', (e) => { if (e.target.id === 'sheet') $('sh
   const restored = await restore();
   afterChange();
   // PC 앱은 열자마자 방금 복사한 AI 답을 올려 둔다(왕복 줄이기).
-  if (!restored && window.desk?.readClipboardText) {
+  // 하던 작업이 있어도, 그걸 이미 [복사]해 보냈고 클립보드에 다른 글(AI 답)이 있으면 새 작업으로 연다.
+  if (window.desk?.readClipboardText && (!restored || state.exported)) {
     const t = await window.desk.readClipboardText().catch(() => '');
-    if (t && t.trim()) addMarkdown(t);
+    if (t && t.trim() && norm(t) !== norm(state.exported || '')) {
+      if (restored) await newWork();
+      addMarkdown(t);
+      if (restored) toast('복사해 온 답을 새 작업으로 열었어요', '지난 작업', showHistory, 6000);
+    }
   }
   if (!doc.children.length) loadSample();
   if ('serviceWorker' in navigator && location.protocol.startsWith('http') && !/localhost|127\.0\.0\.1/.test(location.hostname)) {

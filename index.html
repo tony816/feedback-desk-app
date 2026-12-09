@@ -44,6 +44,10 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
       <span>복사한 내용 보기</span>
     </button>
+    <button role="menuitem" data-act="applied">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l5 5L20 6"/></svg>
+      <span id="applied-label">변경 적용해 보기</span>
+    </button>
     <button role="menuitem" data-act="new" class="danger">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></svg>
       <span>새로 시작</span>
@@ -74,6 +78,7 @@
       <button id="sel-minus" class="step" aria-label="작은 단위로">−</button>
       <span id="sel-label">문장</span>
       <button id="sel-plus" class="step" aria-label="큰 단위로">+</button>
+      <button id="sel-edit" class="chip" aria-pressed="false">고쳐 쓰기</button>
       <span class="grow"></span>
       <button id="sel-del" class="quiet" hidden>삭제</button>
       <button id="sel-close" class="quiet" aria-label="닫기">✕</button>

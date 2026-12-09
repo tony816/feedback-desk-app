@@ -1,4 +1,5 @@
 :root {
+  --del: #d0021b;
   --ink: #1d2330;
   --muted: #6b7280;
   --paper: #fafaf7;
@@ -92,6 +93,14 @@ body.scrolled #top { border-bottom-color: var(--line); }
 #doc .hl:not(.w):not(.sent) { background: #fff4c7; outline: 2px solid var(--pick-edge); outline-offset: 2px; border-radius: 4px; }
 
 /* 피드백 단 곳 */
+/* 고쳐 쓰기(워드의 변경 내용 표시처럼): 원래 글은 빨간 취소선, 새 글은 빨간 밑줄 */
+.w.del { color: var(--del); text-decoration: line-through 1.5px var(--del); }
+.ins { color: var(--del); text-decoration: underline 1.5px var(--del); text-underline-offset: 3px; margin-left: .2em; cursor: pointer; }
+body.applied .w.del { display: none; }
+body.applied .ins { color: inherit; text-decoration: none; margin-left: 0; }
+.chip { flex: none; border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px; min-height: 36px; font-size: 14px; color: var(--ink); background: #fff; }
+.chip[aria-pressed="true"] { background: var(--del); border-color: var(--del); color: #fff; }
+#selbar.editing #memo { border-color: var(--del); }
 .w.fb, .sent.fb { text-decoration: underline 2px var(--note); text-underline-offset: 4px; }
 #doc .fb:not(.w):not(.sent) { outline: 1.5px dashed var(--note); outline-offset: 3px; border-radius: 4px; }
 .badge {
@@ -125,15 +134,16 @@ body.scrolled #top { border-bottom-color: var(--line); }
 .whole-badge { position: absolute; top: -10px; left: -10px; z-index: 2; }
 
 /* 강조 양 끝 손잡이 */
-.handle { position: absolute; z-index: 15; width: 2px; margin-left: -1px; background: var(--pick-edge); touch-action: none; }
-.handle::before {
-  content: ""; position: absolute; left: 50%; width: 16px; height: 16px; margin-left: -8px; border-radius: 50%;
-  background: var(--pick-edge); box-shadow: 0 1px 3px rgba(0, 0, 0, .25);
+/* 막대 모양. 강조된 줄의 세로 전체(위아래로 조금 더)를 잡을 수 있고, 바깥쪽으로 넓게 잡힌다 */
+.handle {
+  position: absolute; z-index: 15; width: 6px; margin-left: -3px; margin-top: -3px; padding: 3px 0; box-sizing: content-box;
+  border-radius: 3px; background: var(--pick-edge); box-shadow: 0 1px 3px rgba(0, 0, 0, .25); touch-action: none; cursor: ew-resize;
 }
-.handle.start::before { top: -15px; }
-.handle.end::before { bottom: -15px; }
-.handle::after { content: ""; position: absolute; left: -22px; right: -22px; top: -30px; bottom: -30px; } /* 손가락으로 잡기 쉽게 */
-.handle.active::before { transform: scale(1.25); }
+.handle::after { content: ""; position: absolute; top: -8px; bottom: -8px; }
+.handle.start::after { left: -24px; right: -10px; }
+.handle.end::after { left: -10px; right: -24px; }
+.handle.active { width: 8px; margin-left: -4px; }
+.handle.settle { transition: left .14s ease-out, top .14s ease-out, height .14s ease-out; }
 
 /* 그림 영역 귀퉁이 */
 .box.live .knob { position: absolute; width: 20px; height: 20px; border-radius: 50%; background: #fff; border: 3px solid var(--pick-edge); touch-action: none; }

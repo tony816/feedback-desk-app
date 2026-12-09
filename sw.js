@@ -1,5 +1,5 @@
 // 오프라인에서도 열리게 앱 파일을 기기에 담아 둔다. 사용자가 넣은 내용은 여기 오지 않는다.
-const VERSION = 'desk-v3';
+const VERSION = 'desk-v4';
 const SHELL = [
   './', 'index.html', 'style.css', 'app.js', 'segment.js', 'loaders.js', 'store.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png', 'sample/sample.pdf',

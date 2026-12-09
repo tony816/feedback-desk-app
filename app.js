@@ -404,7 +404,7 @@ function setSel(next) {
   sel = next;
   if (sel.kind === 'box' && !sel.whole) clampBox(sel);
   const match = state.feedback.find((f) => sameDesc(f.desc, currentDesc()));
-  if (match) { sel.editFid = match.id; memo.value = match.memo; }
+  if (match) { sel.editFid = match.id; sel.editMode = match.edit != null; memo.value = match.edit ?? match.memo; if (sel.editMode) sel.editSeed = match.edit; }
   else if (prevEdit) memo.value = '';
   renderSel();
   showBar(true);
@@ -413,6 +413,8 @@ function setSel(next) {
 function clearSel() {
   sel = null;
   memo.value = '';
+  selbar.classList.remove('editing');
+  memo.placeholder = MEMO_HINT;
   renderSel();
   showBar(false);
 }
@@ -456,6 +458,17 @@ function renderSel() {
   $('sel-plus').disabled = !canPlus;
   $('sel-del').hidden = !sel.editFid;
   $('sel-save').textContent = sel.editFid ? '고치기' : '추가';
+  // 고쳐 쓰기: 글자를 잡았을 때만. 범위가 바뀌면(손으로 고치기 전이라면) 원문을 다시 채운다.
+  const ed = $('sel-edit');
+  ed.hidden = sel.kind !== 'text';
+  if (sel.kind !== 'text') sel.editMode = false;
+  ed.setAttribute('aria-pressed', String(!!sel.editMode));
+  selbar.classList.toggle('editing', !!sel.editMode);
+  memo.placeholder = sel.editMode ? EDIT_HINT : MEMO_HINT;
+  if (sel.editMode && !sel.dragging && memo.value === sel.editSeed && !sel.editFid) {
+    sel.editSeed = spanText(wordsBetween(sel.a, sel.b));
+    memo.value = sel.editSeed;
+  }
   placeHandles();
   if (first && !sel.dragging) keepVisible(first);
 }
@@ -510,25 +523,16 @@ function placeHandles() {
 }
 window.addEventListener('resize', () => requestAnimationFrame(placeHandles));
 
-function nearestWord(boxes, x, y) {
-  let best = null, bd = Infinity;
-  for (const o of boxes) {
-    const dy = y < o.t ? o.t - y : y > o.b ? y - o.b : 0;
-    const dx = x < o.l ? o.l - x : x > o.r ? x - o.r : 0;
-    const d = dy * 4 + dx; // 줄(세로)을 먼저 맞춘다
-    if (d < bd) { bd = d; best = o.w; }
-  }
-  return best;
-}
-
 // 조절하는 동안 손가락 위에 띄우는 미리보기: 지금 잡힌 단위와 글자
 const preview = document.createElement('div');
 preview.id = 'preview';
 preview.hidden = true;
 preview.setAttribute('aria-live', 'polite');
 document.body.append(preview);
-function showPreview(x, y) {
-  if (!sel) return hidePreview();
+/** 미리보기 내용만 새로 쓴다(바뀔 때만) */
+let previewSize = { w: 0, h: 0 };
+function setPreviewContent() {
+  if (!sel) return;
   let kind, text;
   if (sel.kind === 'text') {
     const d = describe(textDesc(sel.a, sel.b));
@@ -548,18 +552,31 @@ function showPreview(x, y) {
   if (text) { const t = document.createElement('span'); t.textContent = text; preview.append(t); }
   preview.hidden = false;
   document.body.classList.add('resizing');
-  const w = preview.offsetWidth, hgt = preview.offsetHeight;
+  previewSize = { w: preview.offsetWidth, h: preview.offsetHeight };
+}
+/** 미리보기 자리만 옮긴다(매 프레임, 가벼움) */
+function placePreview(x, y) {
+  const { w, h } = previewSize;
   const top = $('top').getBoundingClientRect().bottom + 6;
-  let py = y - 56 - hgt; // 손가락에 가리지 않게 위로
+  let py = y - 56 - h; // 손가락에 가리지 않게 위로
   if (py < top) py = y + 56; // 위가 모자라면 아래로
   preview.style.left = clamp(x - w / 2, 8, innerWidth - w - 8) + 'px';
   preview.style.top = py + 'px';
+}
+function showPreview(x, y) {
+  if (!sel) return hidePreview();
+  setPreviewContent();
+  placePreview(x, y);
 }
 function hidePreview() {
   preview.hidden = true;
   document.body.classList.remove('resizing');
 }
 
+// 손잡이 끌기: 손잡이는 손가락을 그대로 따라가고(가로는 연속, 세로는 줄에 붙음),
+// 경계 단어는 손잡이까지만 칠해진다. 손을 떼면 그 단어의 절반을 넘었는지로 넣고 뺀다.
+// 무거운 일(단어 목록·위치)은 잡을 때 한 번만, 그리기는 화면 프레임마다 한 번만, 바뀐 단어만 고친다.
+const LIVE = '#ffd23f';
 function bindHandle(h, side) {
   h.addEventListener('pointerdown', (e) => {
     if (sel?.kind !== 'text') return;
@@ -567,44 +584,121 @@ function bindHandle(h, side) {
     e.stopPropagation();
     try { h.setPointerCapture(e.pointerId); } catch { /* 가짜 포인터 */ }
     h.classList.add('active');
+    h.classList.remove('settle');
     sel.dragging = true;
-    const ref = (side === 'start' ? sel.a : sel.b).getBoundingClientRect();
-    const off = { x: e.clientX - (side === 'start' ? ref.left : ref.right), y: e.clientY - (ref.top + ref.height / 2) };
-    const boxes = allWords().map((w) => {
-      const q = w.getBoundingClientRect();
-      return { w, l: q.left + scrollX, r: q.right + scrollX, t: q.top + scrollY, b: q.bottom + scrollY };
+
+    const words = allWords();
+    const index = new Map(words.map((w, i) => [w, i]));
+    // 줄을 넘어가며 쪼개진 단어는 줄마다 조각으로 나누고, 조각마다 단어 전체에서 차지하는 몫(f0~f1)을 적어 둔다.
+    // (배경 그라데이션도 줄 조각을 이어 붙인 길이 기준이라 몫이 그대로 맞는다)
+    const boxes = words.flatMap((w, i) => {
+      const rs = [...w.getClientRects()].filter((q) => q.width > 0);
+      const total = rs.reduce((s, q) => s + q.width, 0) || 1;
+      let acc = 0;
+      return rs.map((q) => {
+        const f0 = acc / total;
+        acc += q.width;
+        return { w, i, f0, f1: acc / total, l: q.left + scrollX, r: q.right + scrollX, t: q.top + scrollY, b: q.bottom + scrollY };
+      });
     });
-    let last = { x: e.clientX, y: e.clientY };
-    let raf = 0;
-    showPreview(last.x, last.y);
-    const apply = () => {
-      if (!sel) return;
-      const w = nearestWord(boxes, last.x - off.x + scrollX, last.y - off.y + scrollY);
-      if (!w) return;
-      const na = side === 'start' ? (atOrBefore(w, sel.b) ? w : sel.b) : sel.a;
-      const nb = side === 'end' ? (atOrBefore(sel.a, w) ? w : sel.a) : sel.b;
-      if (na === sel.a && nb === sel.b) return;
-      sel.a = na; sel.b = nb;
-      navigator.vibrate?.(4);
-      renderSel();
+    const ia = index.get(sel.a), ib = index.get(sel.b);
+    if (ia == null || ib == null || !boxes.length) return;
+    const fixed = side === 'start' ? ib : ia; // 움직이지 않는 쪽 끝
+    const pieces = (i) => boxes.filter((o) => o.i === i);
+    const ref = side === 'start' ? pieces(ia)[0] : pieces(ib).at(-1);
+    const off = { x: e.clientX + scrollX - (side === 'start' ? ref.l : ref.r), y: e.clientY + scrollY - (ref.t + ref.b) / 2 };
+
+    let full = [ia, ib]; // 지금 통째로 칠해진 범위
+    let partial = null; // 반쯤 칠해진 경계 단어
+    let inc = side === 'start' ? ia : ib; // 손을 떼면 들어갈 끝 단어
+    const setFull = (lo, hi) => {
+      const [olo, ohi] = full;
+      for (let i = Math.min(lo, olo); i <= Math.max(hi, ohi); i++) {
+        const was = i >= olo && i <= ohi, now = i >= lo && i <= hi;
+        if (was !== now) words[i].classList.toggle('hl', now);
+      }
+      full = [lo, hi];
     };
-    const tick = () => {
+    const setPartial = (w, from, to) => {
+      if (partial && partial !== w) partial.style.background = '';
+      partial = w;
+      if (w) w.style.background = `linear-gradient(90deg, transparent ${from}%, ${LIVE} ${from}%, ${LIVE} ${to}%, transparent ${to}%)`;
+    };
+
+    let last = { x: e.clientX, y: e.clientY };
+    const down = { x: e.clientX, y: e.clientY, t: performance.now() };
+    let dirty = true, raf = 0;
+    setPreviewContent();
+    placePreview(last.x, last.y);
+
+    const frame = () => {
+      raf = requestAnimationFrame(frame);
       const topLimit = $('top').getBoundingClientRect().bottom + 28;
       const barTop = selbar.getBoundingClientRect().top - 28;
       const dy = last.y < topLimit ? -9 : last.y > barTop ? 9 : 0;
-      if (dy) { window.scrollBy(0, dy); apply(); }
-      raf = requestAnimationFrame(tick);
+      if (dy) { window.scrollBy(0, dy); dirty = true; }
+      if (!dirty || !sel) return;
+      dirty = false;
+
+      const px = last.x - off.x + scrollX, py = last.y - off.y + scrollY;
+      let best = null, bd = Infinity;
+      for (const o of boxes) {
+        const vy = py < o.t ? o.t - py : py > o.b ? py - o.b : 0;
+        const vx = px < o.l ? o.l - px : px > o.r ? px - o.r : 0;
+        const d = vy * 4 + vx; // 줄(세로)을 먼저 맞춘다
+        if (d < bd) { bd = d; best = o; }
+      }
+      if (!best) return;
+      let i = best.i;
+      const local = clamp((px - best.l) / Math.max(1, best.r - best.l), 0, 1);
+      let f = best.f0 + local * (best.f1 - best.f0); // 단어 전체에서의 몫
+      // 반대쪽 끝을 넘어가지 않게: 적어도 그 단어 하나는 남긴다
+      if (side === 'end' && i <= fixed) { if (i < fixed) f = 0; i = fixed; f = Math.max(f, 0.3); }
+      if (side === 'start' && i >= fixed) { if (i > fixed) f = 1; i = fixed; f = Math.min(f, 0.7); }
+      // f 가 들어 있는 줄 조각을 찾아 손잡이를 거기에 둔다(가로는 손가락 그대로, 세로는 그 줄에)
+      const ps = pieces(i);
+      const o = ps.find((q) => f <= q.f1 + 1e-6) || ps.at(-1);
+      const lf = clamp((f - o.f0) / Math.max(1e-6, o.f1 - o.f0), 0, 1);
+      h.style.left = o.l + lf * (o.r - o.l) + 'px';
+      h.style.top = o.t + 'px';
+      h.style.height = o.b - o.t + 'px';
+
+      // 칠하기: 경계 단어 앞(뒤)까지 통째로 + 경계 단어는 손잡이까지
+      if (side === 'end') { setFull(fixed, i - 1); setPartial(words[i], 0, f * 100); }
+      else { setFull(i + 1, fixed); setPartial(words[i], f * 100, 100); }
+
+      // 손을 떼면 들어갈 범위(단어 절반 기준)
+      const next = side === 'end' ? (f >= 0.5 || i === fixed ? i : i - 1) : (f <= 0.5 || i === fixed ? i : i + 1);
+      if (next !== inc) {
+        inc = next;
+        if (side === 'end') sel.b = words[inc]; else sel.a = words[inc];
+        navigator.vibrate?.(4);
+        const [ma, mb] = rangeFor(sel.anchor, mode);
+        $('sel-label').textContent = ma === sel.a && mb === sel.b ? MODE_LABEL[mode] : '직접 고름';
+        setPreviewContent();
+      }
+      placePreview(last.x, last.y);
     };
-    raf = requestAnimationFrame(tick);
-    const move = (ev) => { last = { x: ev.clientX, y: ev.clientY }; apply(); showPreview(last.x, last.y); };
+    raf = requestAnimationFrame(frame);
+
+    const move = (ev) => { last = { x: ev.clientX, y: ev.clientY }; dirty = true; };
     const up = () => {
       cancelAnimationFrame(raf);
+      setPartial(null);
       hidePreview();
       h.classList.remove('active');
+      h.classList.add('settle'); // 단어 끝으로 살짝 미끄러져 붙는다
+      setTimeout(() => h.classList.remove('settle'), 160);
       h.removeEventListener('pointermove', move);
       h.removeEventListener('pointerup', up);
       h.removeEventListener('pointercancel', up);
       if (sel) { sel.dragging = false; renderSel(); }
+      if (Math.hypot(last.x - down.x, last.y - down.y) < 8 && performance.now() - down.t < 500) {
+        handles.forEach((x) => { x.style.pointerEvents = 'none'; });
+        const under = document.elementFromPoint(last.x, last.y);
+        handles.forEach((x) => { x.style.pointerEvents = ''; });
+        if (under && doc.contains(under)) handleTap(under, last.x, last.y);
+      }
     };
     h.addEventListener('pointermove', move);
     h.addEventListener('pointerup', up);
@@ -654,24 +748,51 @@ function bindBoxMove(b) {
 }
 
 function handleTap(target, x, y) {
-  const badge = target.closest('.badge');
+  const badge = target.closest('.badge, .ins');
   if (badge) return openFeedback(badge.dataset.fid);
   const savedBox = target.closest('.box.saved');
   if (savedBox) return openFeedback(savedBox.dataset.fid);
   const host = target.closest('.img-item, .imgwrap, .page');
   if (host) {
+    if (sel?.kind === 'box' && sel.whole && sel.eid === host.dataset.eid) return releaseSel();
     const r = host.querySelector('.frame').getBoundingClientRect();
     const cx = clamp((x - r.left) / r.width, 0, 1), cy = clamp((y - r.top) / r.height, 0, 1);
     if (host.classList.contains('page')) setSel({ kind: 'box', eid: host.dataset.eid, cx, cy, w: 0.5, h: (0.2 * r.width) / r.height, whole: false });
     else setSel({ kind: 'box', eid: host.dataset.eid, cx, cy, w: 0.6, h: 0.6, whole: true });
     return;
   }
-  const word = target.closest('.w');
-  if (word && word.closest('.sent')) {
+  let word = target.closest('.w');
+  if (!word || !word.closest('.sent')) word = wordNear(x, y); // 띄어쓰기·줄 사이를 눌러도 가장 가까운 단어로
+  if (word) {
+    // 잡혀 있는 곳을 다시 누르면 놓는다
+    if (sel?.kind === 'text' && atOrBefore(sel.a, word) && atOrBefore(word, sel.b)) return releaseSel();
     const [a, b] = rangeFor(word, mode);
     return setSel({ kind: 'text', a, b, anchor: word });
   }
   if (sel && !memo.value.trim()) clearSel();
+}
+
+/** 누른 곳 가까이(가로 30px, 세로 14px 안)의 단어. 없으면 null */
+function wordNear(x, y) {
+  let best = null, bd = Infinity;
+  for (const w of allWords()) {
+    for (const q of w.getClientRects()) {
+      const dy = y < q.top ? q.top - y : y > q.bottom ? y - q.bottom : 0;
+      const dx = x < q.left ? q.left - x : x > q.right ? x - q.right : 0;
+      if (dy > 14 || dx > 30) continue;
+      const d = dy * 3 + dx;
+      if (d < bd) { bd = d; best = w; }
+    }
+  }
+  return best;
+}
+
+/** 적던 글이 있으면 지키고, 없으면 놓는다 */
+function releaseSel() {
+  const saved = sel?.editFid && state.feedback.find((f) => f.id === sel.editFid);
+  const base = sel?.editMode ? sel.editSeed : saved ? saved.memo : '';
+  if (memo.value.trim() && memo.value !== base) return toast('적던 내용이 있어요. 추가하거나 ✕로 닫아 주세요');
+  clearSel();
 }
 
 function openFeedback(fid) {
@@ -686,19 +807,63 @@ function openFeedback(fid) {
     next = { kind: 'text', a: ws[0], b: ws[ws.length - 1], anchor: ws[0] };
   }
   next.editFid = f.id;
+  next.editMode = f.edit != null;
+  if (next.editMode) next.editSeed = f.edit;
   sel = next;
-  memo.value = f.memo;
+  memo.value = f.edit ?? f.memo;
   renderSel();
   showBar(true);
+}
+
+const MEMO_HINT = '피드백 (음성 입력도 돼요)';
+const EDIT_HINT = '이렇게 고쳐 쓰기 (비우면 지우기)';
+/** [고쳐 쓰기] 켜고 끄기: 켜면 잡은 원문을 칸에 채워, 그대로 고쳐 쓰게 한다 */
+function toggleEdit() {
+  if (sel?.kind !== 'text') return;
+  sel.editMode = !sel.editMode;
+  sel.editSeed = sel.editMode ? spanText(wordsBetween(sel.a, sel.b)) : '';
+  memo.value = sel.editSeed;
+  renderSel();
+  memo.focus();
+  if (sel.editMode) memo.setSelectionRange(memo.value.length, memo.value.length);
+}
+/** 고친 뒤 문장: 그 문장 안의 고쳐 쓰기를 모두 적용한 글(한 문장 안일 때만) */
+function afterText(f) {
+  const ws0 = wordsOf(f.desc);
+  const s = ws0.length && sentOf(ws0[0]);
+  if (!s || s !== sentOf(ws0[ws0.length - 1])) return '';
+  const at = new Map(); // 단어 → 어느 고쳐 쓰기의 몇 번째인지
+  for (const g of state.feedback) {
+    if (g.edit == null || g.desc.type === 'box') continue;
+    const e = wordsOf(g.desc);
+    if (!e.length || sentOf(e[0]) !== s || sentOf(e[e.length - 1]) !== s) continue;
+    e.forEach((w, k) => at.set(w, { g, first: k === 0 }));
+  }
+  const ws = wordsIn(s);
+  const part = (r) => { const c = document.createElement('div'); c.append(r.cloneContents()); c.querySelectorAll(SKIP).forEach((x) => x.remove()); return c.textContent; };
+  const r1 = document.createRange(); r1.setStart(s, 0); r1.setEndBefore(ws[0]);
+  const r2 = document.createRange(); r2.setStartAfter(ws[ws.length - 1]); r2.setEnd(s, s.childNodes.length);
+  let out = part(r1);
+  ws.forEach((w, i) => {
+    const m = at.get(w), pm = i && at.get(ws[i - 1]);
+    if (i && !(m && pm && m.g === pm.g)) out += gapText(ws[i - 1], w);
+    if (!m) out += w.textContent;
+    else if (m.first) out += m.g.edit;
+  });
+  return clip(out + part(r2), 200);
 }
 
 function saveSel() {
   if (!sel) return;
   const d = currentDesc();
+  const edit = sel.kind === 'text' && sel.editMode ? memo.value.trim() : null;
+  if (edit != null && edit === norm(spanText(wordsOf(d)))) return toast('바뀐 글자가 없어요');
   let f = sel.editFid && state.feedback.find((x) => x.id === sel.editFid);
   if (!f) { f = { id: 'f' + ++state.fseq }; state.feedback.push(f); }
   f.desc = d;
-  f.memo = memo.value.trim();
+  f.memo = edit != null ? '' : memo.value.trim();
+  if (edit != null) f.edit = edit;
+  else delete f.edit;
   f.info = describe(d);
   clearSel();
   afterChange();
@@ -737,14 +902,31 @@ function docOrder(a, b) {
 }
 
 function renderMarks() {
-  doc.querySelectorAll('.badge, .box.saved').forEach((e) => e.remove());
+  doc.querySelectorAll('.badge, .box.saved, .ins').forEach((e) => e.remove());
   doc.querySelectorAll('.fb').forEach((e) => e.classList.remove('fb'));
+  doc.querySelectorAll('.del').forEach((e) => e.classList.remove('del'));
   doc.querySelectorAll('.fb-whole').forEach((e) => e.classList.remove('fb-whole'));
   state.feedback = state.feedback.filter((f) => anchorOf(f));
   state.feedback.sort(docOrder);
   state.feedback.forEach((f, i) => { f.n = i + 1; });
   for (const f of state.feedback) {
     const d = f.desc;
+    if (f.edit != null && d.type !== 'box') {
+      // 고쳐 쓰기: 원래 글에 취소선, 바로 뒤에 새 글
+      const els = wordsOf(d);
+      els.forEach((e) => e.classList.add('del'));
+      let after = els[els.length - 1];
+      if (f.edit) {
+        const ins = document.createElement('span');
+        ins.className = 'ins skip';
+        ins.dataset.fid = f.id;
+        ins.textContent = f.edit;
+        after.after(ins);
+        after = ins;
+      }
+      after.after(badgeEl(f));
+      continue;
+    }
     if (d.type === 'word' || d.type === 'range') {
       const els = wordsOf(d);
       els.forEach((e) => e.classList.add('fb'));
@@ -808,6 +990,13 @@ function regionText(host, b) {
   return clip(inside.map((i) => i.s).join(' '), 120);
 }
 
+/** 단어들을 원래 띄어쓰기·문장부호 그대로 이어 붙인 글 */
+function spanText(ws) {
+  let q = '';
+  ws.forEach((w, i) => { if (i) q += sentOf(ws[i - 1]) === sentOf(w) ? gapText(ws[i - 1], w) : ' '; q += w.textContent; });
+  return q;
+}
+
 /** 같은 문장 안 두 단어 사이 글자(번호 표시는 뺌) */
 function gapText(a, b) {
   const r = document.createRange();
@@ -830,8 +1019,7 @@ function describe(d) {
   }
   if (d.type === 'range') {
     const ws = wordsOf(d);
-    let q = '';
-    ws.forEach((w, i) => { if (i) q += sentOf(ws[i - 1]) === sentOf(w) ? gapText(ws[i - 1], w) : ' '; q += w.textContent; });
+    const q = spanText(ws);
     const s1 = sentOf(ws[0]), one = s1 === sentOf(ws[ws.length - 1]);
     return { kind: one ? '문장 일부' : '여러 문장에 걸친 부분', where: whereOf(s1), quote: clipMid(q, 240), ctx: one ? `들어 있는 문장: "${clip(textOf(s1), 140)}"` : '' };
   }
@@ -857,16 +1045,44 @@ function describeMoved(el) {
   return `${labelOf(el)} "${clip(textOf(el), 24)}"`;
 }
 
+// 받는 AI에게 지침이 없어도 알아듣게, 묶음 첫머리에 읽는 법을 붙인다(묶음에 든 종류만).
+function readingGuide() {
+  const fb = state.feedback;
+  const L = [
+    '[읽는 법]',
+    '- 네가 앞서 낸 결과물에서 내가 고칠 곳을 짚어 적은 수정 요청이다.',
+    '- 항목마다 따옴표 안 원문과 그 아래 문맥(들어 있는 문장·앞뒤 문장)으로 자리를 찾는다. 짚지 않은 곳은 한 글자도 바꾸지 않는다.',
+  ];
+  if (fb.some((f) => f.edit == null)) L.push('- → 뒤가 그 부분에 대한 요청이다. 짚은 범위 안에서만 고친다.');
+  if (fb.some((f) => f.edit != null)) L.push('- "바꾸기"는 화살표 오른쪽 글자 그대로 바꾸고, "지우기"는 그 부분을 지운다. "고친 뒤"는 바꾼 결과 문장이다.');
+  if (fb.some((f) => f.desc.type === 'box')) L.push('- 그림·PDF 영역은 위치(%)와 영역 안 글자로 찾는다. 직접 고칠 수 없으면 어디를 무엇으로 바꿀지 적는다.');
+  if (state.ops.length) L.push('- [순서 변경]은 내용을 고친 뒤 위에서부터 차례로 적용한다.');
+  L.push(
+    '- 자리를 못 찾으면 추측하지 말고 그 번호를 알려 준다.',
+    '- 답은 ① 고친 전체 결과물 ② 항목마다 바꾼 내용 한 줄 ③ 같은 지적이 다시 나오지 않게 앞으로 지킬 규칙(이번 한 번뿐인 지적은 빼고) 순서로 쓴다.',
+    '',
+  );
+  return L;
+}
+
 function buildBundle() {
-  const L = ['아래 항목만 고치고, 나머지는 건드리지 마세요.', ''];
+  const L = ['아래 항목만 고치고, 나머지는 건드리지 마세요.', '', ...readingGuide()];
   if (state.feedback.length) {
     L.push('[피드백]');
     for (const f of state.feedback) {
       const i = f.info;
-      L.push(`${f.n}) ${i.kind}${i.where ? ' · ' + i.where : ''}`);
-      if (i.quote) L.push(`   ${i.quoteLabel ? i.quoteLabel + ': ' : ''}"${i.quote}"`);
-      if (i.ctx) L.push(`   ${i.ctx}`);
-      L.push(`   → ${f.memo || '이 부분을 다시 검토해 주세요.'}`);
+      const head = f.edit == null ? i.kind : `${f.edit ? '바꾸기' : '지우기'} · ${i.kind}`;
+      L.push(`${f.n}) ${head}${i.where ? ' · ' + i.where : ''}`);
+      if (f.edit != null) {
+        L.push(`   "${i.quote}"${f.edit ? ` → "${f.edit}"` : ''}`);
+        if (i.ctx) L.push(`   ${i.ctx}`);
+        const after = afterText(f);
+        if (after) L.push(`   고친 뒤: "${after}"`);
+      } else {
+        if (i.quote) L.push(`   ${i.quoteLabel ? i.quoteLabel + ': ' : ''}"${i.quote}"`);
+        if (i.ctx) L.push(`   ${i.ctx}`);
+        L.push(`   → ${f.memo || '이 부분을 다시 검토해 주세요.'}`);
+      }
       L.push('');
     }
   }
@@ -1200,7 +1416,12 @@ for (const [b, m] of Object.entries(MENUS)) {
     $(b).setAttribute('aria-expanded', 'true');
   };
 }
-const ACTS = { paste: pasteFromClipboard, attach, sheet: () => showSheet(), new: startOver };
+function toggleApplied() {
+  const on = document.body.classList.toggle('applied');
+  $('applied-label').textContent = on ? '변경 표시로 보기' : '변경 적용해 보기';
+  requestAnimationFrame(placeHandles);
+}
+const ACTS = { paste: pasteFromClipboard, attach, sheet: () => showSheet(), applied: toggleApplied, new: startOver };
 document.querySelectorAll('.menu [data-act]').forEach((btn) => {
   btn.onclick = () => { closeMenus(); ACTS[btn.dataset.act](); };
 });
@@ -1210,6 +1431,7 @@ $('sel-minus').onclick = () => stepSel(-1);
 $('sel-plus').onclick = () => stepSel(1);
 $('sel-close').onclick = clearSel;
 $('sel-save').onclick = saveSel;
+$('sel-edit').onclick = toggleEdit;
 $('sel-del').onclick = deleteSel;
 memo.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); saveSel(); } });
 $('sheet-close').onclick = () => { $('sheet').hidden = true; };

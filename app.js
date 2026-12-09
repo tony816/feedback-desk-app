@@ -1,5 +1,5 @@
 // 피드백 작업대: 넣기 → 탭으로 짚고 손잡이로 늘이기·줄이기 → 메모 → 길게 눌러 순서 바꾸기 → 묶음 복사
-import { splitSentences, splitWords } from './segment.js';
+import { chunkWords, splitSentences, splitWords } from './segment.js';
 import { markdownToHtml, docxToHtml, imageToDataUrl, pdfToPages } from './loaders.js';
 import { saveWork, loadWork, clearWork } from './store.js';
 
@@ -308,10 +308,11 @@ async function addFiles(files) {
 }
 
 // ───────────────────────── 짚기 ─────────────────────────
-// 탭 = 정해 둔 단위(단어·문장·문단)로 잡기 → 양 끝 손잡이를 끌어 늘이고 줄이기.
-// [−][+] 는 그 단위를 바꾼다(다음 탭에도 그대로 쓰임).
-const MODES = ['word', 'sent', 'para'];
-const MODE_LABEL = { word: '단어 단위', sent: '문장 단위', para: '문단 단위' };
+// 탭 = 정해 둔 단위(단어·구·절·문장·문단)로 잡기 → 양 끝 손잡이를 끌어 늘이고 줄이기.
+// [−][+] 는 그 단위를 바꾼다(다음 탭에도 그대로 쓰임). 구·절은 문장 안에서 어림으로 끊는다(segment.js chunkWords).
+const MODES = ['word', 'phrase', 'clause', 'sent', 'para'];
+const MODE_LABEL = { word: '단어 단위', phrase: '구 단위', clause: '절 단위', sent: '문장 단위', para: '문단 단위' };
+const MODE_TAP = { word: '단어로', phrase: '구로', clause: '절로', sent: '문장 전체로', para: '문단 전체로' };
 let mode = MODES.includes(localStorage.getItem('desk-mode')) ? localStorage.getItem('desk-mode') : 'sent';
 
 const sentOf = (w) => w.closest('.sent');
@@ -330,6 +331,12 @@ function wordsBetween(a, b) {
 }
 function rangeFor(word, m) {
   if (m === 'word') return [word, word];
+  if (m === 'phrase' || m === 'clause') {
+    const ws = wordsIn(sentOf(word));
+    const i = ws.indexOf(word);
+    const [a, b] = chunkWords(ws.map((w) => w.textContent), m).find(([s, e]) => s <= i && i <= e) || [i, i];
+    return [ws[a], ws[b]];
+  }
   const ws = wordsIn(m === 'sent' ? sentOf(word) : hostOf(word));
   return [ws[0], ws[ws.length - 1]];
 }
@@ -464,14 +471,14 @@ function keepVisible(el) {
   });
 }
 
-/** [−][+]: 글자는 단위(단어↔문장↔문단)를 바꾸고, 그림은 영역↔전체 */
+/** [−][+]: 글자는 단위(단어↔구↔절↔문장↔문단)를 바꾸고, 그림은 영역↔전체 */
 function stepSel(dir) {
   if (!sel) return;
   if (sel.kind === 'text') {
     mode = MODES[clamp(MODES.indexOf(mode) + dir, 0, MODES.length - 1)];
     localStorage.setItem('desk-mode', mode);
     [sel.a, sel.b] = rangeFor(sel.anchor, mode);
-    toast(`이제 탭하면 ${MODE_LABEL[mode].replace(' 단위', '')}로 잡혀요`, null, null, 1600);
+    toast(`이제 탭하면 ${MODE_TAP[mode]} 잡혀요`, null, null, 1600);
   } else if (dir < 0 && sel.whole) {
     sel.whole = false; sel.w = 0.6; sel.h = 0.6;
     clampBox(sel);

@@ -94,3 +94,43 @@ export function splitWords(text) {
   while ((m = re.exec(text))) out.push({ start: m.index, end: m.index + m[0].length });
   return out;
 }
+
+// ───────── 문장 안을 구·절로 묶기 (탭 단위용 어림) ─────────
+// 정확한 문법 분석이 아니라 "탭 한 번에 대충 맞게" 잡는 용도. 틀리면 손잡이로 고친다.
+// 절: 쉼표·쌍점·쌍반점 뒤, 또는 이어 주는 끝말(-고, -며, -지만, -는데, -어서, -면, -도록 …) 뒤에서 끊는다.
+// 구: 절 경계 + 조사(은·는·이·가·을·를·에·에서·로·와·과·도·만 …)로 끝나는 어절 뒤에서 끊는다.
+//     꾸미는 말(종래, 상기, 가열하는 …)은 뒤에 붙는다.
+const TRIM = /[\s"'“”‘’()[\]{}<>«»「」『』*_~`]+$/u;
+const PUNCT_BREAK = /[,，、;；:：]$/u;
+const KO_CLAUSE = /(?:고|며|면서|지만|는데|은데|던데|한데|니까|으니|어서|아서|해서|여서|워서|져서|라서|면|도록|므로|거나|든지|든가|려고|다가|자마자|더라도|어도|아도|해도|여도|는지|은지|을지)$/u;
+const KO_PARTICLE = /(?:은|는|이|가|을|를|에|에서|에게|께|로|으로|와|과|도|만|까지|부터|보다|처럼|마다|이나|랑|한테|로써|로서|에는|에서는|로는|에도|와는|과는|으로써|으로서)$/u;
+const EN_CLAUSE_START = new Set(['and', 'but', 'or', 'so', 'because', 'when', 'while', 'if', 'although', 'though', 'which', 'who', 'that', 'whereas', 'where']);
+const EN_PHRASE_START = new Set([...EN_CLAUSE_START, 'of', 'in', 'on', 'at', 'for', 'to', 'with', 'by', 'from', 'as', 'into', 'onto', 'over', 'under', 'between', 'through', 'after', 'before', 'about', 'without', 'within']);
+const KO_MODIFIER = /(?:하|되|있|없|시키|받|지|내|되어지)는$/u; // 가열하는 장치 → '는'이 조사가 아니라 꾸밈
+const NUMBERING = /^[(\[]?(?:\d{1,3}|[a-zA-Z]|[가-하])[.)\]]$/u; // 1. / (a) / 2) / 가.
+const HANGUL = /[가-힣]/u;
+
+function breakAfter(word, next, level) {
+  const raw = word.replace(TRIM, '');
+  if (PUNCT_BREAK.test(raw) || NUMBERING.test(word.trim())) return true;
+  const core = raw.replace(/[.!?。…]+$/u, '');
+  if (HANGUL.test(core.slice(-1))) {
+    if (core.length >= 2 && KO_CLAUSE.test(core)) return true;
+    return level === 'phrase' && core.length >= 2 && KO_PARTICLE.test(core) && !KO_MODIFIER.test(core);
+  }
+  const n = (next || '').replace(/^[\s"'“‘(]+/u, '').toLowerCase().replace(/[^a-z]+$/u, '');
+  return (level === 'phrase' ? EN_PHRASE_START : EN_CLAUSE_START).has(n);
+}
+
+/** 한 문장의 어절 목록을 구('phrase') 또는 절('clause')로 묶는다. 돌려주는 값: [[처음, 끝], …] (끝 포함) */
+export function chunkWords(words, level) {
+  const out = [];
+  let start = 0;
+  for (let i = 0; i < words.length; i++) {
+    if (i === words.length - 1 || breakAfter(words[i], words[i + 1], level)) {
+      out.push([start, i]);
+      start = i + 1;
+    }
+  }
+  return out;
+}

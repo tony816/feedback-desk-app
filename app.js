@@ -382,11 +382,11 @@ function sameDesc(a, b) {
   if (a.type === 'range') return a.s.eid === b.s.eid && a.s.w === b.s.w && a.e.eid === b.e.eid && a.e.w === b.e.w;
   if (a.eid !== b.eid) return false;
   if (a.type === 'word') return a.w === b.w;
-  if (a.type === 'box') return a.whole === b.whole && (a.whole || (Math.abs(a.cx - b.cx) < 0.01 && Math.abs(a.cy - b.cy) < 0.01 && Math.abs(a.w - b.w) < 0.01));
+  if (a.type === 'box') return a.whole === b.whole && (a.whole || (Math.abs(a.cx - b.cx) < 0.01 && Math.abs(a.cy - b.cy) < 0.01 && Math.abs(a.w - b.w) < 0.01 && Math.abs(a.h - b.h) < 0.01));
   return true;
 }
 
-const MIN_BOX = 0.06;
+const MIN_BOX = 0.02; // PDF 한 줄도 잡히게
 function clampBox(b) {
   b.w = clamp(b.w, MIN_BOX, 1);
   b.h = clamp(b.h, MIN_BOX, 1);
@@ -445,7 +445,9 @@ function renderSel() {
     else {
       const b = document.createElement('div');
       b.className = 'box live';
-      for (const c of ['tl', 'tr', 'bl', 'br']) { const k = document.createElement('i'); k.className = `knob ${c}`; b.append(k); }
+      // 네 변은 막대 손잡이(변 전체가 잡힘), 네 귀퉁이는 가로·세로 함께
+      for (const z of ['t', 'b', 'l', 'r']) { const k = document.createElement('i'); k.className = `edge ${z}`; k.dataset.z = z; b.append(k); }
+      for (const z of ['tl', 'tr', 'bl', 'br']) { const k = document.createElement('i'); k.className = `corner ${z}`; k.dataset.z = z; b.append(k); }
       placeBox(b, sel);
       host.querySelector('.frame').appendChild(b);
       bindBoxMove(b);
@@ -463,14 +465,14 @@ function renderSel() {
   $('sel-save').textContent = sel.editFid ? '고치기' : '추가';
   // 고쳐 쓰기: 글자를 잡았을 때만. 범위가 바뀌면(손으로 고치기 전이라면) 원문을 다시 채운다.
   const ed = $('sel-edit');
-  ed.hidden = sel.kind !== 'text';
-  if (sel.kind !== 'text') sel.editMode = false;
+  ed.hidden = !(sel.kind === 'text' || boxEditable());
+  if (ed.hidden && sel.editMode) { sel.editMode = false; memo.value = reason.value; reason.value = ''; }
   ed.setAttribute('aria-pressed', String(!!sel.editMode));
   selbar.classList.toggle('editing', !!sel.editMode);
   $('reason-row').hidden = !sel.editMode;
   memo.placeholder = sel.editMode ? EDIT_HINT : MEMO_HINT;
   if (sel.editMode && !sel.dragging && memo.value === sel.editSeed && !sel.editFid) {
-    sel.editSeed = spanText(wordsBetween(sel.a, sel.b));
+    sel.editSeed = editSeedText();
     memo.value = sel.editSeed;
   }
   placeHandles();
@@ -711,44 +713,79 @@ function bindHandle(h, side) {
 }
 
 /** 그림 영역: 몸통을 끌면 옮기고, 네 귀퉁이를 끌면 크기를 바꾼다 */
+// 영역 끌기: 변·귀퉁이는 손가락을 그대로 따라가고(잡은 자리와 변 사이 거리 유지), 안쪽은 통째로 옮긴다.
+// 화면 끝에 닿으면 저절로 넘겨서 긴 PDF 쪽도 한 번에 늘인다. 그리기는 프레임마다 한 번.
 function bindBoxMove(b) {
   b.addEventListener('pointerdown', (e) => {
+    if (e.button > 0 || !sel || sel.kind !== 'box') return;
     e.stopPropagation();
+    e.preventDefault();
     try { b.setPointerCapture(e.pointerId); } catch { /* 가짜 포인터 */ }
-    const r = b.parentElement.getBoundingClientRect();
-    const sx = e.clientX, sy = e.clientY;
-    const knob = e.target.closest('.knob');
-    const s = { x0: sel.cx - sel.w / 2, x1: sel.cx + sel.w / 2, y0: sel.cy - sel.h / 2, y1: sel.cy + sel.h / 2, cx: sel.cx, cy: sel.cy };
-    const move = (ev) => {
-      const dx = (ev.clientX - sx) / r.width, dy = (ev.clientY - sy) / r.height;
-      if (knob) {
-        let { x0, x1, y0, y1 } = s;
-        if (knob.classList.contains('tl') || knob.classList.contains('bl')) x0 = clamp(s.x0 + dx, 0, x1 - MIN_BOX);
-        else x1 = clamp(s.x1 + dx, x0 + MIN_BOX, 1);
-        if (knob.classList.contains('tl') || knob.classList.contains('tr')) y0 = clamp(s.y0 + dy, 0, y1 - MIN_BOX);
-        else y1 = clamp(s.y1 + dy, y0 + MIN_BOX, 1);
-        sel.cx = (x0 + x1) / 2; sel.w = x1 - x0;
-        sel.cy = (y0 + y1) / 2; sel.h = y1 - y0;
+    const frame = b.parentElement;
+    const z = e.target.closest('[data-z]')?.dataset.z || 'move';
+    const has = (c) => z !== 'move' && z.includes(c);
+    const s = { x0: sel.cx - sel.w / 2, x1: sel.cx + sel.w / 2, y0: sel.cy - sel.h / 2, y1: sel.cy + sel.h / 2 };
+    const r0 = frame.getBoundingClientRect();
+    const fx = (e.clientX - r0.left) / r0.width, fy = (e.clientY - r0.top) / r0.height;
+    const off = { l: fx - s.x0, r: fx - s.x1, t: fy - s.y0, b: fy - s.y1 };
+    const t0 = performance.now(), sx = e.clientX, sy = e.clientY;
+    let px = sx, py = sy, raf = 0, moved = false;
+    b.classList.add('adjusting');
+    const draw = () => {
+      raf = 0;
+      const top = $('top').getBoundingClientRect().bottom;
+      const bottom = selbar.hidden ? innerHeight : selbar.getBoundingClientRect().top;
+      let dy = 0;
+      if (moved && py < top + 36) dy = -Math.ceil((top + 36 - py) / 3);
+      else if (moved && py > bottom - 36) dy = Math.ceil((py - bottom + 36) / 3);
+      if (dy) window.scrollBy(0, dy);
+      const r = frame.getBoundingClientRect();
+      const x = (px - r.left) / r.width, y = (py - r.top) / r.height;
+      const mw = 24 / r.width, mh = 16 / r.height;
+      let { x0, x1, y0, y1 } = s;
+      if (z === 'move') {
+        const w = x1 - x0, h = y1 - y0;
+        x0 = clamp(x - off.l, 0, 1 - w); x1 = x0 + w;
+        y0 = clamp(y - off.t, 0, 1 - h); y1 = y0 + h;
       } else {
-        sel.cx = s.cx + dx;
-        sel.cy = s.cy + dy;
+        if (has('l')) x0 = clamp(x - off.l, 0, x1 - mw);
+        if (has('r')) x1 = clamp(x - off.r, x0 + mw, 1);
+        if (has('t')) y0 = clamp(y - off.t, 0, y1 - mh);
+        if (has('b')) y1 = clamp(y - off.b, y0 + mh, 1);
       }
-      clampBox(sel);
+      sel.cx = (x0 + x1) / 2; sel.w = x1 - x0;
+      sel.cy = (y0 + y1) / 2; sel.h = y1 - y0;
       placeBox(b, sel);
-      b.classList.add('adjusting');
-      showPreview(ev.clientX, ev.clientY);
+      showPreview(px, py);
+      if (dy) raf = requestAnimationFrame(draw); // 끝에 대고 있으면 계속 넘긴다
+    };
+    const move = (ev) => {
+      px = ev.clientX; py = ev.clientY;
+      if (!moved && Math.hypot(px - sx, py - sy) > 6) moved = true;
+      if (moved && !raf) raf = requestAnimationFrame(draw);
     };
     const up = () => {
+      cancelAnimationFrame(raf); raf = 0;
       b.classList.remove('adjusting');
       hidePreview();
       b.removeEventListener('pointermove', move);
       b.removeEventListener('pointerup', up);
       b.removeEventListener('pointercancel', up);
+      if (!moved && performance.now() - t0 < 500) return releaseSel(); // 잡은 영역을 다시 탭하면 놓기
+      boxChanged();
     };
     b.addEventListener('pointermove', move);
     b.addEventListener('pointerup', up);
     b.addEventListener('pointercancel', up);
   });
+}
+/** 영역을 옮기거나 늘인 뒤: 고쳐 쓰기 칸이 손대기 전이면 새 영역 글자로 다시 채운다 */
+function boxChanged() {
+  if (!sel || sel.kind !== 'box') return;
+  const can = boxEditable();
+  $('sel-edit').hidden = !can;
+  if (!can && sel.editMode) { sel.editMode = false; memo.value = reason.value; reason.value = ''; renderSel(); return; }
+  if (sel.editMode && !sel.editFid && memo.value === sel.editSeed) { sel.editSeed = editSeedText(); memo.value = sel.editSeed; }
 }
 
 function handleTap(target, x, y) {
@@ -761,7 +798,13 @@ function handleTap(target, x, y) {
     if (sel?.kind === 'box' && sel.whole && sel.eid === host.dataset.eid) return releaseSel();
     const r = host.querySelector('.frame').getBoundingClientRect();
     const cx = clamp((x - r.left) / r.width, 0, 1), cy = clamp((y - r.top) / r.height, 0, 1);
-    if (host.classList.contains('page')) setSel({ kind: 'box', eid: host.dataset.eid, cx, cy, w: 0.5, h: (0.2 * r.width) / r.height, whole: false });
+    if (host.classList.contains('page')) {
+      const it = itemAt(host.dataset.eid, cx, cy);
+      if (it) {
+        const [a, c, d, e] = it.b, px = 6 / r.width, py = 4 / r.height;
+        setSel({ kind: 'box', eid: host.dataset.eid, cx: (a + d) / 2, cy: (c + e) / 2, w: d - a + 2 * px, h: e - c + 2 * py, whole: false });
+      } else setSel({ kind: 'box', eid: host.dataset.eid, cx, cy, w: 0.5, h: (0.2 * r.width) / r.height, whole: false });
+    }
     else setSel({ kind: 'box', eid: host.dataset.eid, cx, cy, w: 0.6, h: 0.6, whole: true });
     return;
   }
@@ -826,11 +869,11 @@ const EDIT_HINT = '이렇게 고쳐 쓰기 (비우면 지우기)';
 /** [고쳐 쓰기] 켜고 끄기: 켜면 잡은 원문을 윗칸에 채우고, 적던 주석은 아랫칸으로 옮긴다.
  *  끄면 주석을 윗칸으로 되돌린다. 주석은 어느 쪽으로 바꿔도 남는다. */
 function toggleEdit() {
-  if (sel?.kind !== 'text') return;
+  if (!sel || !(sel.kind === 'text' || boxEditable())) return;
   sel.editMode = !sel.editMode;
   if (sel.editMode) {
     reason.value = memo.value.trim() ? memo.value : '';
-    sel.editSeed = spanText(wordsBetween(sel.a, sel.b));
+    sel.editSeed = editSeedText();
     memo.value = sel.editSeed;
   } else {
     memo.value = reason.value;
@@ -843,6 +886,7 @@ function toggleEdit() {
 }
 /** 고친 뒤 문장: 그 문장 안의 고쳐 쓰기를 모두 적용한 글(한 문장 안일 때만) */
 function afterText(f) {
+  if (f.desc.type === 'box') return '';
   const ws0 = wordsOf(f.desc);
   const s = ws0.length && sentOf(ws0[0]);
   if (!s || s !== sentOf(ws0[ws0.length - 1])) return '';
@@ -870,9 +914,10 @@ function afterText(f) {
 function saveSel() {
   if (!sel) return;
   const d = currentDesc();
-  let edit = sel.kind === 'text' && sel.editMode ? memo.value.trim() : null;
+  let edit = sel.editMode ? memo.value.trim() : null;
   const note = (edit != null ? reason.value : memo.value).trim();
-  if (edit != null && edit === norm(spanText(wordsOf(d)))) {
+  const orig = d.type === 'box' ? regionFull(byEid(d.eid), d) : spanText(wordsOf(d));
+  if (edit != null && edit === norm(orig)) {
     if (!note) return toast('바뀐 글자가 없어요');
     edit = null; // 고친 글자 없이 주석만 → 주석 항목
   }
@@ -967,6 +1012,10 @@ function renderMarks() {
         bx.className = 'box saved';
         bx.dataset.fid = f.id;
         placeBox(bx, d);
+        if (f.edit != null) {
+          bx.classList.add('edit', f.edit ? 'repl' : 'gone');
+          if (f.edit) { const ins = document.createElement('span'); ins.className = 'box-ins'; ins.textContent = f.edit; bx.append(ins); }
+        }
         bx.append(badgeEl(f));
         frame.append(bx);
       }
@@ -997,16 +1046,46 @@ function whereOf(el) {
   if (h && !h.contains(el)) parts.push(`"${clip(textOf(h), 30)}" 아래`);
   return parts.join(' · ');
 }
-function regionText(host, b) {
-  const items = state.pageTexts[host.dataset.eid];
-  if (!items) return '';
-  const x0 = b.cx - b.w / 2, x1 = b.cx + b.w / 2, y0 = b.cy - b.h / 2, y1 = b.cy + b.h / 2;
-  const inside = items.filter(({ b: [a, c, d, e] }) => {
-    const mx = (a + d) / 2, my = (c + e) / 2;
-    return mx >= x0 && mx <= x1 && my >= y0 && my <= y1;
+const readOrder = (p, q) => (Math.abs(p.b[1] - q.b[1]) > 0.008 ? p.b[1] - q.b[1] : p.b[0] - q.b[0]);
+const inBox = ({ b: [a, c, d, e] }, b) => {
+  const mx = (a + d) / 2, my = (c + e) / 2;
+  return mx >= b.cx - b.w / 2 && mx <= b.cx + b.w / 2 && my >= b.cy - b.h / 2 && my <= b.cy + b.h / 2;
+};
+/** PDF 쪽에서 영역 안 글자 조각들(읽는 차례) */
+function regionItems(eid, b) {
+  return (state.pageTexts[eid] || []).filter((it) => inBox(it, b)).sort(readOrder);
+}
+/** 조각을 원래 간격대로 잇는다(붙어 있으면 붙이고, 줄이 바뀌거나 떨어져 있으면 한 칸) */
+function joinItems(items) {
+  let out = '';
+  items.forEach((it, i) => {
+    const p = items[i - 1];
+    if (p) out += Math.abs(it.b[1] - p.b[1]) > 0.008 || it.b[0] - p.b[2] > 0.003 ? ' ' : '';
+    out += it.s;
   });
-  inside.sort((p, q) => (Math.abs(p.b[1] - q.b[1]) > 0.008 ? p.b[1] - q.b[1] : p.b[0] - q.b[0]));
-  return clip(inside.map((i) => i.s).join(' '), 120);
+  return norm(out);
+}
+function regionFull(host, b) { return host ? joinItems(regionItems(host.dataset.eid, b)) : ''; }
+function regionText(host, b) { return clip(regionFull(host, b), 120); }
+/** 탭한 자리의 PDF 글자 조각(조금 비켜 눌러도) */
+function itemAt(eid, x, y) {
+  let best = null, bd = Infinity;
+  for (const it of state.pageTexts[eid] || []) {
+    const [a, c, d, e] = it.b;
+    const dx = x < a ? a - x : x > d ? x - d : 0, dy = y < c ? c - y : y > e ? y - e : 0;
+    const dd = dy * 3 + dx;
+    if (dx < 0.02 && dy < 0.012 && dd < bd) { best = it; bd = dd; }
+  }
+  return best;
+}
+/** 이 영역은 고쳐 쓸 수 있나: PDF 쪽의 일부 영역이고 안에 글자가 있을 때 */
+function boxEditable() {
+  if (sel?.kind !== 'box' || sel.whole || !state.pageTexts[sel.eid]) return false;
+  return regionItems(sel.eid, sel).length > 0;
+}
+function editSeedText() {
+  if (sel.kind === 'text') return spanText(wordsBetween(sel.a, sel.b));
+  return regionFull(byEid(sel.eid), sel);
 }
 
 /** 단어들을 원래 띄어쓰기·문장부호 그대로 이어 붙인 글 */
@@ -1032,7 +1111,7 @@ function describe(d) {
     const host = byEid(d.eid);
     const name = hostName(host);
     if (d.whole) return { kind: `${name} 전체`, where: '' };
-    const inside = regionText(host, d);
+    const inside = clipMid(regionFull(host, d), 240);
     const pos = `가로 ${pct(d.cx - d.w / 2)}~${pct(d.cx + d.w / 2)}%, 세로 ${pct(d.cy - d.h / 2)}~${pct(d.cy + d.h / 2)}% (왼쪽 위가 0)`;
     return { kind: `${name}의 일부 영역`, where: '', quoteLabel: '영역 안 글자', quote: inside, ctx: `영역 위치: ${pos}` };
   }
@@ -1075,7 +1154,7 @@ function readingGuide() {
   if (fb.some((f) => f.edit == null)) L.push('- → 뒤가 그 부분에 대한 요청이다. 짚은 범위 안에서만 고친다.');
   if (fb.some((f) => f.edit != null)) L.push('- "바꾸기"는 화살표 오른쪽 글자 그대로 바꾸고, "지우기"는 그 부분을 지운다. "고친 뒤"는 바꾼 결과 문장이다.');
   if (fb.some((f) => f.edit != null && f.memo)) L.push('- 바꾸기·지우기 아래의 → 뒤는 그렇게 고치는 이유나 덧붙인 말이다. 같은 지적이 다시 나오지 않게 할 규칙의 근거로 쓴다.');
-  if (fb.some((f) => f.desc.type === 'box')) L.push('- 그림·PDF 영역은 위치(%)와 영역 안 글자로 찾는다. 직접 고칠 수 없으면 어디를 무엇으로 바꿀지 적는다.');
+  if (fb.some((f) => f.desc.type === 'box')) L.push('- 그림·PDF 영역은 함께 붙인 그림에 같은 번호의 상자로 표시했다(파랑 = 주석, 빨강 = 바꾸기·지우기). 그림이 없으면 위치(%)와 영역 안 글자로 찾는다. 직접 고칠 수 없으면 어디를 무엇으로 바꿀지 적는다.');
   if (state.ops.length) L.push('- [순서 변경]은 내용을 고친 뒤 위에서부터 차례로 적용한다.');
   L.push(
     '- 자리를 못 찾으면 추측하지 말고 그 번호를 알려 준다.',
@@ -1135,6 +1214,11 @@ function cleanText() {
   box.className = 'doc';
   box.style.cssText = 'position:fixed;left:-10000px;top:0;width:700px;white-space:normal';
   box.append(...[...doc.children].map((c) => c.cloneNode(true)));
+  box.querySelectorAll('.page').forEach((pg) => {
+    const out = document.createElement('div');
+    for (const t of pageParas(pg.dataset.eid)) { const p = document.createElement('p'); p.textContent = t; out.append(p); }
+    pg.replaceWith(out);
+  });
   box.querySelectorAll('.w.del').forEach((w) => w.remove());
   box.querySelectorAll('.ins').forEach((x) => x.replaceWith(document.createTextNode(x.textContent)));
   box.querySelectorAll(SKIP).forEach((x) => x.remove());
@@ -1153,6 +1237,35 @@ function cleanText() {
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
+/** PDF 한 쪽의 글을 문단으로: 영역 고쳐 쓰기를 적용하고, 줄 간격이 넓으면 문단을 나눈다 */
+function pageParas(eid) {
+  const items = (state.pageTexts[eid] || []).map((it) => ({ ...it })).sort(readOrder);
+  const used = new Set();
+  for (const f of state.feedback) {
+    const d = f.desc;
+    if (f.edit == null || d.type !== 'box' || d.whole || d.eid !== eid) continue;
+    const inside = items.filter((it) => !used.has(it) && inBox(it, d));
+    if (!inside.length) continue;
+    inside.forEach((it) => used.add(it));
+    if (f.edit) { inside[0].s = f.edit; used.delete(inside[0]); inside[0].keep = true; }
+  }
+  const kept = items.filter((it) => !used.has(it));
+  const lines = [];
+  for (const it of kept) {
+    const L = lines[lines.length - 1];
+    if (L && Math.abs(it.b[1] - L.items[0].b[1]) <= 0.008) { L.items.push(it); L.y1 = Math.max(L.y1, it.b[3]); }
+    else lines.push({ items: [it], y0: it.b[1], y1: it.b[3] });
+  }
+  const paras = [];
+  lines.forEach((L, i) => {
+    const text = joinItems(L.items);
+    const p = lines[i - 1];
+    const h = L.y1 - L.y0;
+    if (p && L.y0 - p.y1 < h * 0.9 && paras.length) paras[paras.length - 1] += ' ' + text;
+    else paras.push(text);
+  });
+  return paras.filter(Boolean);
+}
 async function copyClean() {
   clearSel();
   const t = cleanText();
@@ -1160,8 +1273,72 @@ async function copyClean() {
   const ok = await copyText(t);
   const edits = state.feedback.filter((f) => f.edit != null).length;
   const notes = state.feedback.length - edits;
-  if (ok) toast(`수정본을 복사했어요 (고쳐 쓰기 ${edits}곳 반영${notes ? `, 주석 ${notes}개는 빼고` : ''})`, null, null, 5000);
+  const figs = doc.querySelector('.img-item, .imgwrap') ? ', 그림은 빼고' : '';
+  if (ok) toast(`수정본을 복사했어요 (고쳐 쓰기 ${edits}곳 반영${notes ? `, 주석 ${notes}개는 빼고` : ''}${figs})`, null, null, 5000);
   else { lastBundle = t; showSheet(); }
+}
+
+// ── 영역 표시 그림: 그림·PDF 영역 피드백은 글만으로는 자리가 안 보이니, 그림 위에 같은 번호로 그려 함께 넘긴다 ──
+/** 영역을 짚은 그림·PDF 쪽마다 영역과 번호를 그려 한 장(세로로 이어 붙임)으로 만든다 */
+async function markedImage() {
+  const groups = new Map();
+  for (const f of state.feedback) {
+    if (f.desc.type !== 'box') continue;
+    const h = byEid(f.desc.eid);
+    if (!h) continue;
+    if (!groups.has(h)) groups.set(h, []);
+    groups.get(h).push(f);
+  }
+  if (!groups.size) return null;
+  const parts = [...groups].map(([h, fs]) => ({ h, fs, img: h.querySelector('.frame img') })).filter((p) => p.img?.naturalWidth);
+  if (!parts.length) return null;
+  const CAP = 44, GAP = 28;
+  let W = 1200;
+  const height = (w) => parts.reduce((s, p) => s + CAP + Math.round(p.img.naturalHeight * w / p.img.naturalWidth) + GAP, GAP);
+  if (height(W) > 12000) W = Math.max(600, Math.floor(W * 12000 / height(W)));
+  const cv = document.createElement('canvas');
+  cv.width = W + 2 * GAP;
+  cv.height = height(W);
+  const g = cv.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height);
+  const font = (px, bold) => `${bold ? '700 ' : ''}${px}px -apple-system, "Segoe UI", "Malgun Gothic", sans-serif`;
+  let y = GAP;
+  for (const { h, fs, img } of parts) {
+    g.fillStyle = '#1d2330'; g.font = font(24, true); g.textBaseline = 'middle';
+    g.fillText(hostName(h), GAP, y + CAP / 2 - 4);
+    y += CAP;
+    const ih = Math.round(img.naturalHeight * W / img.naturalWidth);
+    g.drawImage(img, GAP, y, W, ih);
+    g.strokeStyle = '#e4e3dd'; g.lineWidth = 1; g.strokeRect(GAP + .5, y + .5, W - 1, ih - 1);
+    for (const f of fs) {
+      const d = f.desc, red = f.edit != null;
+      const col = red ? '#d0021b' : '#2f6fde';
+      const x0 = d.whole ? 0 : (d.cx - d.w / 2) * W, y0 = d.whole ? 0 : (d.cy - d.h / 2) * ih;
+      const bw = d.whole ? W : d.w * W, bh = d.whole ? ih : d.h * ih;
+      g.fillStyle = red ? 'rgba(208,2,27,.10)' : 'rgba(47,111,222,.10)';
+      if (!d.whole) g.fillRect(GAP + x0, y + y0, bw, bh);
+      g.strokeStyle = col; g.lineWidth = 4; g.strokeRect(GAP + x0, y + y0, bw, bh);
+      const r = 17, bx = GAP + x0, by = y + y0;
+      g.beginPath(); g.arc(bx, by, r, 0, Math.PI * 2); g.fillStyle = col; g.fill();
+      g.lineWidth = 3; g.strokeStyle = '#fff'; g.stroke();
+      g.fillStyle = '#fff'; g.font = font(19, true); g.textAlign = 'center';
+      g.fillText(String(f.n), bx, by + 1);
+      g.textAlign = 'left';
+    }
+    y += ih + GAP;
+  }
+  return new Promise((res) => cv.toBlob(res, 'image/png'));
+}
+const blobToDataUrl = (blob) => new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(blob); });
+async function copyImage(blob) {
+  if (window.desk?.writeClipboardImage) return !!(await window.desk.writeClipboardImage(await blobToDataUrl(blob)));
+  try { await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]); return true; } catch { return false; }
+}
+let lastImage = null;
+async function copyMarkedImage() {
+  if (!lastImage) return;
+  if (await copyImage(lastImage)) toast('그림을 복사했어요. 같은 AI 채팅에 붙여 넣으세요', null, null, 5000);
+  else { showSheet(); toast('그림을 길게 눌러 복사하거나 저장해 주세요', null, null, 5000); }
 }
 
 let lastBundle = '';
@@ -1169,13 +1346,26 @@ async function exportBundle() {
   if (!state.feedback.length && !state.ops.length) return;
   clearSel();
   lastBundle = buildBundle();
-  const ok = await copyText(lastBundle);
+  const ok = await copyText(lastBundle); // 글 먼저(아이폰은 누른 바로 그때만 복사를 허락)
+  lastImage = await markedImage().catch(() => null);
   if (ok) {
-    toast('복사했어요. AI 채팅에 붙여 넣으세요', '보기', showSheet, 6000);
+    if (lastImage) toast('글을 복사했어요. 붙여 넣은 뒤 표시한 그림도 붙여 넣으세요', '그림 복사', copyMarkedImage, 15000);
+    else toast('복사했어요. AI 채팅에 붙여 넣으세요', '보기', showSheet, 6000);
     await clearWork(); // 내보낸 뒤에는 저장하지 않는다(⑥)
   } else showSheet();
 }
-function showSheet() { $('sheet-text').textContent = lastBundle; $('sheet').hidden = false; }
+function showSheet() {
+  $('sheet-text').textContent = lastBundle;
+  const box = $('sheet-img');
+  box.hidden = !lastImage;
+  if (lastImage) {
+    const url = URL.createObjectURL(lastImage);
+    const im = box.querySelector('img');
+    if (im.src.startsWith('blob:')) URL.revokeObjectURL(im.src);
+    im.src = url;
+  }
+  $('sheet').hidden = false;
+}
 
 // ───────────────────────── 길게 눌러 순서 바꾸기 ─────────────────────────
 let press = null;
@@ -1495,6 +1685,7 @@ $('sel-del').onclick = deleteSel;
 memo.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); saveSel(); } });
 reason.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); saveSel(); } });
 $('sheet-close').onclick = () => { $('sheet').hidden = true; };
+$('sheet-img-copy').onclick = copyMarkedImage;
 $('sheet').addEventListener('click', (e) => { if (e.target.id === 'sheet') $('sheet').hidden = true; });
 
 // ───────────────────────── 시작 ─────────────────────────

@@ -193,6 +193,77 @@ function assignIds(root) {
   if (root.matches?.(ID_TARGETS) && !root.dataset.eid) newEid(root);
 }
 
+// ── 되돌리기(Ctrl+Z)·다시 하기(Ctrl+Y) ──
+// 바뀌기 직전 모습을 쌓아 둔다. 그림 data URL 은 복제해도 브라우저가 문자열을 함께 써서 메모리를 크게 먹지 않는다.
+let undoStack = [], redoStack = [];
+function snap() {
+  const c = doc.cloneNode(true);
+  c.querySelectorAll('.box.live').forEach((e) => e.remove());
+  c.querySelectorAll('.hl, .hl-whole, .drag-src').forEach((e) => e.classList.remove('hl', 'hl-whole', 'drag-src'));
+  return { doc: c, state: { ...state, feedback: structuredClone(state.feedback), ops: structuredClone(state.ops) } };
+}
+/** 사용자가 무언가를 바꾸기 직전에 부른다 */
+function checkpoint() {
+  if (state.sample) return;
+  undoStack.push(snap());
+  if (undoStack.length > 40) undoStack.shift();
+  redoStack = [];
+}
+function putSnap(sn) {
+  clearSel();
+  doc.replaceChildren(...sn.doc.cloneNode(true).childNodes);
+  state = { ...sn.state, feedback: structuredClone(sn.state.feedback), ops: structuredClone(sn.state.ops) };
+  doc.querySelectorAll('.moved').forEach((e) => e.classList.remove('moved'));
+  for (const o of state.ops) doc.querySelector(`[data-eid="${o.eid}"]`)?.classList.add('moved');
+  afterChange();
+}
+function undo() {
+  if (!undoStack.length) return toast('되돌릴 게 없어요');
+  redoStack.push(snap());
+  putSnap(undoStack.pop());
+  toast('되돌렸어요', null, null, 1400);
+}
+function redo() {
+  if (!redoStack.length) return toast('다시 할 게 없어요');
+  undoStack.push(snap());
+  putSnap(redoStack.pop());
+  toast('다시 했어요', null, null, 1400);
+}
+const resetUndo = () => { undoStack = []; redoStack = []; };
+
+/** 넣은 덩어리(붙여 넣은 글·파일·그림)마다 이름표 줄과 [지우기]. 화면을 그릴 때마다 새로 단다. */
+function syncDividers() {
+  doc.querySelectorAll(':scope > .src-divider').forEach((d) => d.remove());
+  if (state.sample) return;
+  let prev = null;
+  for (const el of [...doc.children]) {
+    const s = el.dataset.src;
+    if (s && s !== prev) {
+      const d = document.createElement('div');
+      d.className = 'src-divider skip';
+      const name = document.createElement('span');
+      name.textContent = s;
+      const b = document.createElement('button');
+      b.className = 'src-del quiet';
+      b.textContent = '지우기';
+      b.setAttribute('aria-label', `${s} 지우기`);
+      b.addEventListener('pointerdown', (e) => e.stopPropagation());
+      b.onclick = (e) => { e.stopPropagation(); deleteSource(s); };
+      d.append(name, b);
+      el.before(d);
+    }
+    if (s) prev = s;
+  }
+}
+function deleteSource(s) {
+  checkpoint();
+  clearSel();
+  for (const el of [...doc.children]) if (el.dataset.src === s) el.remove();
+  state.ops = state.ops.filter((o) => doc.querySelector(`[data-eid="${o.eid}"]`));
+  afterChange(); // 지운 덩어리에 달린 피드백은 renderMarks 가 뺀다
+  toast(`"${s}" 지웠어요`, '되돌리기', undo, 6000);
+}
+
 function addDivider(label) {
   if (!doc.children.length) return;
   const d = document.createElement('div');
@@ -212,6 +283,7 @@ function addHtml(html, srcName) {
       n.replaceWith(p);
     }
   }
+  checkpoint();
   hoistImages(tmp, srcName);
   prepareText(tmp);
   assignIds(tmp);
@@ -235,6 +307,7 @@ function addClip(t) {
 
 async function addImageFile(file) {
   leaveSample();
+  checkpoint();
   const url = await imageToDataUrl(file);
   const img = new Image();
   img.src = url;
@@ -248,7 +321,7 @@ async function addImageFile(file) {
 
 async function addPdf(file, quiet = false) {
   const name = file.name || 'PDF';
-  if (!quiet) busy(`${name} 읽는 중…`);
+  if (!quiet) { busy(`${name} 읽는 중…`); checkpoint(); }
   let first = true;
   await pdfToPages(await file.arrayBuffer(), ({ num, total, dataUrl, items }) => {
     if (quiet && !state.sample) return; // 샘플을 읽는 사이 사용자가 자기 것을 넣음
@@ -929,6 +1002,7 @@ function saveSel() {
     if (!note) return toast('바뀐 글자가 없어요');
     edit = null; // 고친 글자 없이 주석만 → 주석 항목
   }
+  checkpoint();
   let f = sel.editFid && state.feedback.find((x) => x.id === sel.editFid);
   if (!f) { f = { id: 'f' + ++state.fseq }; state.feedback.push(f); }
   f.desc = d;
@@ -942,6 +1016,7 @@ function saveSel() {
 
 function deleteSel() {
   if (!sel?.editFid) return;
+  checkpoint();
   state.feedback = state.feedback.filter((f) => f.id !== sel.editFid);
   clearSel();
   afterChange();
@@ -1458,6 +1533,7 @@ function endDrag() {
   if (!t) return;
   const what = describeMoved(item);
   const where = `${describeMoved(t)} ${before ? '앞' : '뒤'}`;
+  checkpoint();
   const undo = { parent: item.parentNode, next: item.nextSibling };
   t.parentNode.insertBefore(item, before ? t : t.nextSibling);
   if (kind === 'sent') {
@@ -1607,6 +1683,7 @@ function toast(msg, act, fn, ms = 2600) {
 const busy = (msg) => toast(msg, null, null, 0);
 
 function afterChange() {
+  syncDividers();
   renderMarks();
   const n = state.feedback.length + state.ops.length;
   $('count').textContent = String(n);
@@ -1629,7 +1706,7 @@ function persistSoon() { clearTimeout(saveTimer); saveTimer = setTimeout(persist
 function workTitle() {
   const srcs = [...new Set([...doc.children].map((c) => c.dataset.src).filter((s) => s && !s.startsWith('붙여 넣은 글')))];
   if (srcs.length) return clip(srcs[0], 24) + (srcs.length > 1 ? ` 외 ${srcs.length - 1}` : '');
-  const first = [...doc.children].map((c) => norm(c.textContent || '')).find(Boolean); // 붙여 넣은 글은 첫 줄(제목)로
+  const first = [...doc.children].filter((c) => !c.matches('.skip')).map((c) => norm(c.textContent || '')).find(Boolean); // 붙여 넣은 글은 첫 줄(제목)로
   return clip(first || '', 24) || '이름 없는 작업';
 }
 async function persist() {
@@ -1645,6 +1722,7 @@ async function persist() {
 }
 function showWork(w) {
   clearSel();
+  resetUndo();
   doc.innerHTML = w.html;
   state = { ...freshState(), ...w.state };
   lastBundle = '';
@@ -1667,6 +1745,7 @@ async function newWork() {
   clearSel();
   doc.replaceChildren();
   state = freshState();
+  resetUndo();
   lastBundle = '';
   lastImage = null;
   await setCurrent(null);
@@ -1792,7 +1871,7 @@ function toggleApplied() {
   $('applied-label').textContent = on ? '변경 표시로 보기' : '변경 적용해 보기';
   requestAnimationFrame(placeHandles);
 }
-const ACTS = { paste: pasteFromClipboard, attach, sheet: () => showSheet(), applied: toggleApplied, history: showHistory, new: startOver };
+const ACTS = { undo, paste: pasteFromClipboard, attach, sheet: () => showSheet(), applied: toggleApplied, history: showHistory, new: startOver };
 document.querySelectorAll('.menu [data-act]').forEach((btn) => {
   btn.onclick = () => { closeMenus(); ACTS[btn.dataset.act](); };
 });
@@ -1804,6 +1883,13 @@ $('sel-close').onclick = clearSel;
 $('sel-save').onclick = saveSel;
 $('sel-edit').onclick = toggleEdit;
 $('sel-del').onclick = deleteSel;
+// Ctrl+Z 되돌리기, Ctrl+Y·Ctrl+Shift+Z 다시 하기. 한글 입력 중에도 되도록 글쇠 위치(code)로 본다. 메모 칸 안에서는 칸의 되돌리기.
+document.addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.isComposing) return;
+  if (e.target.closest?.('input, textarea, [contenteditable]')) return;
+  if (e.code === 'KeyZ' && !e.shiftKey) { e.preventDefault(); undo(); }
+  else if (e.code === 'KeyY' || (e.code === 'KeyZ' && e.shiftKey)) { e.preventDefault(); redo(); }
+});
 memo.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); saveSel(); } });
 reason.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); saveSel(); } });
 $('sheet-close').onclick = () => { $('sheet').hidden = true; };

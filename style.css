@@ -92,7 +92,10 @@ body.scrolled #top { border-bottom-color: var(--line); }
 #doc blockquote { margin: 10px 0; padding-left: 12px; border-left: 3px solid var(--line); color: #374151; }
 #doc h1 { font-size: 1.45em; line-height: 1.35; } #doc h2 { font-size: 1.25em; line-height: 1.4; } #doc h3 { font-size: 1.1em; }
 #doc a { color: inherit; text-decoration-color: #9aa3b2; }
-.src-divider { margin: 28px 0 8px; font-size: 13px; color: var(--muted); border-top: 1px dashed var(--line); padding-top: 6px; }
+.src-divider { margin: 28px 0 8px; font-size: 13px; color: var(--muted); border-top: 1px dashed var(--line); padding-top: 6px; display: flex; align-items: center; gap: 8px; }
+.src-divider span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#doc > .src-divider:first-child { margin-top: 0; border-top: 0; padding-top: 0; }
+.src-del { color: var(--del); font-size: 13px; padding: 6px 8px; min-height: 32px; flex: none; }
 
 /* 짚기: 지금 잡힌 범위 */
 .sent, .w { border-radius: 3px; }

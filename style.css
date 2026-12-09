@@ -43,6 +43,13 @@ body.scrolled #top { border-bottom-color: var(--line); }
 .prominent:disabled { background: #d9d8d2; color: #fff; opacity: 1; }
 #count { font-variant-numeric: tabular-nums; }
 #btn-export:disabled #count { display: none; }
+/* 복사 바로 아래: 고쳐 쓰기를 적용한 글만 복사(보고서·명세서에 넣을 본문) */
+.clean-copy {
+  position: absolute; right: 8px; top: calc(100% + 4px);
+  background: #fff; border: 1px solid var(--line); border-radius: 99px; box-shadow: 0 1px 4px rgba(0,0,0,.08);
+  font-size: 13px; font-weight: 600; padding: 0 12px; min-height: 32px; white-space: nowrap;
+}
+.clean-copy:active { background: #ecebe5; }
 .quiet { color: var(--muted); padding: 8px 10px; min-height: 40px; }
 .primary { background: var(--ink); color: #fff; border-radius: 10px; padding: 8px 14px; min-height: 40px; }
 

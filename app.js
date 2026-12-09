@@ -405,7 +405,7 @@ function setSel(next) {
   sel = next;
   if (sel.kind === 'box' && !sel.whole) clampBox(sel);
   const match = state.feedback.find((f) => sameDesc(f.desc, currentDesc()));
-  if (match) { sel.editFid = match.id; sel.editMode = match.edit != null; memo.value = match.edit ?? match.memo; reason.value = match.reason || ''; if (sel.editMode) sel.editSeed = match.edit; }
+  if (match) { sel.editFid = match.id; sel.editMode = match.edit != null; memo.value = match.edit ?? match.memo; reason.value = match.edit != null ? match.memo : ''; if (sel.editMode) sel.editSeed = match.edit; }
   else if (prevEdit) { memo.value = ''; reason.value = ''; }
   renderSel();
   showBar(true);
@@ -795,7 +795,7 @@ function wordNear(x, y) {
 function releaseSel() {
   const saved = sel?.editFid && state.feedback.find((f) => f.id === sel.editFid);
   const base = sel?.editMode ? sel.editSeed : saved ? saved.memo : '';
-  const dirtyReason = sel?.editMode && reason.value.trim() !== (saved?.reason || '');
+  const dirtyReason = sel?.editMode && reason.value.trim() !== (saved?.memo || '').trim();
   if ((memo.value.trim() && memo.value !== base) || dirtyReason) return toast('적던 내용이 있어요. 추가하거나 ✕로 닫아 주세요');
   clearSel();
 }
@@ -816,20 +816,27 @@ function openFeedback(fid) {
   if (next.editMode) next.editSeed = f.edit;
   sel = next;
   memo.value = f.edit ?? f.memo;
-  reason.value = f.reason || '';
+  reason.value = f.edit != null ? f.memo : '';
   renderSel();
   showBar(true);
 }
 
 const MEMO_HINT = '피드백 (음성 입력도 돼요)';
 const EDIT_HINT = '이렇게 고쳐 쓰기 (비우면 지우기)';
-/** [고쳐 쓰기] 켜고 끄기: 켜면 잡은 원문을 칸에 채워, 그대로 고쳐 쓰게 한다 */
+/** [고쳐 쓰기] 켜고 끄기: 켜면 잡은 원문을 윗칸에 채우고, 적던 주석은 아랫칸으로 옮긴다.
+ *  끄면 주석을 윗칸으로 되돌린다. 주석은 어느 쪽으로 바꿔도 남는다. */
 function toggleEdit() {
   if (sel?.kind !== 'text') return;
   sel.editMode = !sel.editMode;
-  sel.editSeed = sel.editMode ? spanText(wordsBetween(sel.a, sel.b)) : '';
-  memo.value = sel.editSeed;
-  if (!sel.editMode) reason.value = '';
+  if (sel.editMode) {
+    reason.value = memo.value.trim() ? memo.value : '';
+    sel.editSeed = spanText(wordsBetween(sel.a, sel.b));
+    memo.value = sel.editSeed;
+  } else {
+    memo.value = reason.value;
+    reason.value = '';
+    sel.editSeed = '';
+  }
   renderSel();
   memo.focus();
   if (sel.editMode) memo.setSelectionRange(memo.value.length, memo.value.length);
@@ -863,16 +870,18 @@ function afterText(f) {
 function saveSel() {
   if (!sel) return;
   const d = currentDesc();
-  const edit = sel.kind === 'text' && sel.editMode ? memo.value.trim() : null;
-  if (edit != null && edit === norm(spanText(wordsOf(d)))) return toast('바뀐 글자가 없어요');
+  let edit = sel.kind === 'text' && sel.editMode ? memo.value.trim() : null;
+  const note = (edit != null ? reason.value : memo.value).trim();
+  if (edit != null && edit === norm(spanText(wordsOf(d)))) {
+    if (!note) return toast('바뀐 글자가 없어요');
+    edit = null; // 고친 글자 없이 주석만 → 주석 항목
+  }
   let f = sel.editFid && state.feedback.find((x) => x.id === sel.editFid);
   if (!f) { f = { id: 'f' + ++state.fseq }; state.feedback.push(f); }
   f.desc = d;
-  f.memo = edit != null ? '' : memo.value.trim();
+  f.memo = note;
   if (edit != null) f.edit = edit;
   else delete f.edit;
-  if (edit != null && reason.value.trim()) f.reason = reason.value.trim();
-  else delete f.reason;
   f.info = describe(d);
   clearSel();
   afterChange();
@@ -915,6 +924,7 @@ function renderMarks() {
   doc.querySelectorAll('.fb').forEach((e) => e.classList.remove('fb'));
   doc.querySelectorAll('.del').forEach((e) => e.classList.remove('del'));
   doc.querySelectorAll('.fb-whole').forEach((e) => e.classList.remove('fb-whole'));
+  for (const f of state.feedback) if (f.reason) { f.memo = f.memo || f.reason; delete f.reason; }
   state.feedback = state.feedback.filter((f) => anchorOf(f));
   state.feedback.sort(docOrder);
   state.feedback.forEach((f, i) => { f.n = i + 1; });
@@ -1064,7 +1074,7 @@ function readingGuide() {
   ];
   if (fb.some((f) => f.edit == null)) L.push('- → 뒤가 그 부분에 대한 요청이다. 짚은 범위 안에서만 고친다.');
   if (fb.some((f) => f.edit != null)) L.push('- "바꾸기"는 화살표 오른쪽 글자 그대로 바꾸고, "지우기"는 그 부분을 지운다. "고친 뒤"는 바꾼 결과 문장이다.');
-  if (fb.some((f) => f.reason)) L.push('- "이유"는 왜 그렇게 고치는지다. 같은 지적이 다시 나오지 않게 할 규칙의 근거로 쓴다.');
+  if (fb.some((f) => f.edit != null && f.memo)) L.push('- 바꾸기·지우기 아래의 → 뒤는 그렇게 고치는 이유나 덧붙인 말이다. 같은 지적이 다시 나오지 않게 할 규칙의 근거로 쓴다.');
   if (fb.some((f) => f.desc.type === 'box')) L.push('- 그림·PDF 영역은 위치(%)와 영역 안 글자로 찾는다. 직접 고칠 수 없으면 어디를 무엇으로 바꿀지 적는다.');
   if (state.ops.length) L.push('- [순서 변경]은 내용을 고친 뒤 위에서부터 차례로 적용한다.');
   L.push(
@@ -1088,7 +1098,7 @@ function buildBundle() {
         if (i.ctx) L.push(`   ${i.ctx}`);
         const after = afterText(f);
         if (after) L.push(`   고친 뒤: "${after}"`);
-        if (f.reason) L.push(`   → 이유: ${f.reason}`);
+        if (f.memo) L.push(`   → ${f.memo}`);
       } else {
         if (i.quote) L.push(`   ${i.quoteLabel ? i.quoteLabel + ': ' : ''}"${i.quote}"`);
         if (i.ctx) L.push(`   ${i.ctx}`);
@@ -1116,6 +1126,42 @@ async function copyText(text) {
   try { ok = document.execCommand('copy'); } catch { ok = false; }
   ta.remove();
   return ok;
+}
+
+/** 수정본: 고쳐 쓰기(바꾸기·지우기)와 옮기기를 적용한 본문만, 주석·번호 없이 평문으로.
+ *  AI에게 줄 요청이 아니라 쓰고 있는 보고서·명세서에 그대로 넣을 글이다. */
+function cleanText() {
+  const box = document.createElement('div');
+  box.className = 'doc';
+  box.style.cssText = 'position:fixed;left:-10000px;top:0;width:700px;white-space:normal';
+  box.append(...[...doc.children].map((c) => c.cloneNode(true)));
+  box.querySelectorAll('.w.del').forEach((w) => w.remove());
+  box.querySelectorAll('.ins').forEach((x) => x.replaceWith(document.createTextNode(x.textContent)));
+  box.querySelectorAll(SKIP).forEach((x) => x.remove());
+  box.querySelectorAll('ol').forEach((ol) => {
+    let k = Number(ol.getAttribute('start') || 1);
+    for (const li of ol.children) if (li.tagName === 'LI') li.prepend(`${k++}. `);
+  });
+  box.querySelectorAll('ul > li').forEach((li) => li.prepend('• '));
+  document.body.append(box);
+  const t = box.innerText;
+  box.remove();
+  return t
+    .replace(/[ \t\u00a0]{2,}/g, ' ')          // 지운 자리에 남은 겹친 칸
+    .replace(/ +([,.;:!?)\]」』])/g, '$1')      // 지운 자리 뒤 문장부호 앞 칸
+    .replace(/^ +| +$/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+async function copyClean() {
+  clearSel();
+  const t = cleanText();
+  if (!t) return;
+  const ok = await copyText(t);
+  const edits = state.feedback.filter((f) => f.edit != null).length;
+  const notes = state.feedback.length - edits;
+  if (ok) toast(`수정본을 복사했어요 (고쳐 쓰기 ${edits}곳 반영${notes ? `, 주석 ${notes}개는 빼고` : ''})`, null, null, 5000);
+  else { lastBundle = t; showSheet(); }
 }
 
 let lastBundle = '';
@@ -1357,6 +1403,7 @@ function afterChange() {
   const n = state.feedback.length + state.ops.length;
   $('count').textContent = String(n);
   $('btn-export').disabled = n === 0;
+  $('btn-clean').hidden = !state.feedback.some((f) => f.edit != null) && !state.ops.length;
   const has = doc.children.length > 0;
   $('empty').hidden = has && !state.sample;
   $('sample-note').hidden = !(state.sample && has);
@@ -1409,6 +1456,7 @@ $('big-attach').onclick = attach;
 $('file').onchange = (e) => { const fs = [...e.target.files]; e.target.value = ''; addFiles(fs); };
 $('manual-go').onclick = () => { const t = $('manual-text').value; if (t.trim()) { $('manual-text').value = ''; addMarkdown(t); } };
 $('btn-export').onclick = exportBundle;
+$('btn-clean').onclick = copyClean;
 
 // [+] 넣기 · [⋯] 더 보기 메뉴
 const MENUS = { 'btn-add': 'menu-add', 'btn-more': 'menu-more' };

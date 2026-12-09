@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self' data: blob:; object-src 'none'; base-uri 'self'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>피드백 작업대</title>
+  <meta name="theme-color" content="#fafaf7">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="피드백">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- 상단: 왼쪽 제목 · 오른쪽 [+] [⋯] [복사 n] (주 동작 하나만 채운 알약, 맨 오른쪽) -->
+  <header id="top">
+    <span id="title"></span>
+    <span class="grow"></span>
+    <button id="btn-add" class="icon" aria-label="넣기" aria-haspopup="menu">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+    </button>
+    <button id="btn-more" class="icon" aria-label="더 보기" aria-haspopup="menu">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
+    </button>
+    <button id="btn-export" class="prominent" disabled>복사<span id="count">0</span></button>
+  </header>
+
+  <div id="menu-add" class="menu" role="menu" hidden>
+    <button role="menuitem" data-act="paste">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4h6v3H9z"/></svg>
+      <span>붙여 넣기</span>
+    </button>
+    <button role="menuitem" data-act="attach">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/></svg>
+      <span>파일 첨부<small>워드 · PDF · 사진 · 마크다운</small></span>
+    </button>
+  </div>
+  <div id="menu-more" class="menu" role="menu" hidden>
+    <button role="menuitem" data-act="sheet">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+      <span>복사한 내용 보기</span>
+    </button>
+    <button role="menuitem" data-act="new" class="danger">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></svg>
+      <span>새로 시작</span>
+    </button>
+  </div>
+
+  <main>
+    <!-- 빈 화면: 아이콘 · 제목 · 설명 두 줄 · 주 버튼 · 보조 버튼 -->
+    <section id="empty">
+      <svg class="empty-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4h6v3H9z"/><path d="M9 12h6M9 15.5h4"/></svg>
+      <h2>AI 답을 붙여 넣으세요</h2>
+      <p class="desc">복사한 답이나 워드·PDF·사진을 넣고<br>고칠 곳을 탭해서 메모를 달아요.</p>
+      <button id="big-paste" class="prominent lg">붙여 넣기</button>
+      <button id="big-attach" class="plain">파일 첨부</button>
+      <p class="hint">PPT는 PDF로 저장해서 넣어 주세요.</p>
+      <p id="sample-note" hidden>아래는 연습용 샘플이에요. 그림을 탭해 보세요.<br>내 것을 넣으면 사라져요.</p>
+      <div id="manual" hidden>
+        <p class="hint">클립보드를 바로 읽지 못했어요. 아래 칸을 길게 눌러 붙여 넣으세요.</p>
+        <textarea id="manual-text" rows="5" placeholder="여기에 붙여 넣기"></textarea>
+        <button id="manual-go" class="big small">넣기</button>
+      </div>
+    </section>
+    <article id="doc" aria-label="작업 문서"></article>
+  </main>
+
+  <div id="selbar" hidden>
+    <div class="row">
+      <button id="sel-minus" class="step" aria-label="작은 단위로">−</button>
+      <span id="sel-label">문장</span>
+      <button id="sel-plus" class="step" aria-label="큰 단위로">+</button>
+      <span class="grow"></span>
+      <button id="sel-del" class="quiet" hidden>삭제</button>
+      <button id="sel-close" class="quiet" aria-label="닫기">✕</button>
+    </div>
+    <div class="row">
+      <input id="memo" type="text" enterkeyhint="done" autocomplete="off" placeholder="피드백 (음성 입력도 돼요)">
+      <button id="sel-save" class="primary">추가</button>
+    </div>
+  </div>
+
+  <div id="sheet" hidden>
+    <div class="sheet-body">
+      <div class="row"><strong>복사한 내용</strong><span class="grow"></span><button id="sheet-close" class="quiet">닫기</button></div>
+      <pre id="sheet-text"></pre>
+    </div>
+  </div>
+
+  <div id="toast" hidden><span id="toast-msg"></span><button id="toast-act" hidden></button></div>
+  <input id="file" type="file" multiple accept=".md,.markdown,.txt,.docx,.pdf,image/*" hidden>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

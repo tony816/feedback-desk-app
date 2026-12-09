@@ -1,0 +1,17 @@
+{
+  "name": "피드백 작업대",
+  "short_name": "피드백",
+  "description": "AI 결과물을 붙여 넣고, 고칠 곳을 탭해서 메모를 달고, 한 번에 복사합니다.",
+  "lang": "ko",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#fafaf7",
+  "theme_color": "#fafaf7",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

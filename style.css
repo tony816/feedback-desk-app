@@ -176,7 +176,7 @@ body.sample #empty { margin-top: 7vh; }
 #selbar .row + .row { margin-top: 8px; }
 .step { width: 48px; height: 44px; border-radius: 12px; background: #efeee9; font-size: 24px; line-height: 1; }
 #sel-label { min-width: 76px; text-align: center; font-weight: 600; }
-#memo { flex: 1; min-width: 0; font: inherit; font-size: 16px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; }
+#memo, #reason { flex: 1; min-width: 0; font: inherit; font-size: 16px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; }
 #sel-del { color: #c0392b; }
 
 /* 끌기 */
@@ -206,3 +206,5 @@ body.selecting #toast { bottom: calc(var(--bar-h) + 16px + env(safe-area-inset-b
 @media (min-width: 900px) {
   body { font-size: 16px; }
 }
+#selbar button { white-space: nowrap; flex: none; }
+#sel-label { min-width: 56px; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

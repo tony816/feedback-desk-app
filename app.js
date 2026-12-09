@@ -6,6 +6,7 @@ import { saveWork, loadWork, clearWork } from './store.js';
 const $ = (id) => document.getElementById(id);
 const doc = $('doc');
 const memo = $('memo');
+const reason = $('reason');
 const selbar = $('selbar');
 
 const freshState = () => ({ feedback: [], ops: [], fig: 0, eid: 0, fseq: 0, src: 0, pageTexts: {} });
@@ -404,8 +405,8 @@ function setSel(next) {
   sel = next;
   if (sel.kind === 'box' && !sel.whole) clampBox(sel);
   const match = state.feedback.find((f) => sameDesc(f.desc, currentDesc()));
-  if (match) { sel.editFid = match.id; sel.editMode = match.edit != null; memo.value = match.edit ?? match.memo; if (sel.editMode) sel.editSeed = match.edit; }
-  else if (prevEdit) memo.value = '';
+  if (match) { sel.editFid = match.id; sel.editMode = match.edit != null; memo.value = match.edit ?? match.memo; reason.value = match.reason || ''; if (sel.editMode) sel.editSeed = match.edit; }
+  else if (prevEdit) { memo.value = ''; reason.value = ''; }
   renderSel();
   showBar(true);
 }
@@ -413,6 +414,8 @@ function setSel(next) {
 function clearSel() {
   sel = null;
   memo.value = '';
+  reason.value = '';
+  $('reason-row').hidden = true;
   selbar.classList.remove('editing');
   memo.placeholder = MEMO_HINT;
   renderSel();
@@ -464,6 +467,7 @@ function renderSel() {
   if (sel.kind !== 'text') sel.editMode = false;
   ed.setAttribute('aria-pressed', String(!!sel.editMode));
   selbar.classList.toggle('editing', !!sel.editMode);
+  $('reason-row').hidden = !sel.editMode;
   memo.placeholder = sel.editMode ? EDIT_HINT : MEMO_HINT;
   if (sel.editMode && !sel.dragging && memo.value === sel.editSeed && !sel.editFid) {
     sel.editSeed = spanText(wordsBetween(sel.a, sel.b));
@@ -791,7 +795,8 @@ function wordNear(x, y) {
 function releaseSel() {
   const saved = sel?.editFid && state.feedback.find((f) => f.id === sel.editFid);
   const base = sel?.editMode ? sel.editSeed : saved ? saved.memo : '';
-  if (memo.value.trim() && memo.value !== base) return toast('적던 내용이 있어요. 추가하거나 ✕로 닫아 주세요');
+  const dirtyReason = sel?.editMode && reason.value.trim() !== (saved?.reason || '');
+  if ((memo.value.trim() && memo.value !== base) || dirtyReason) return toast('적던 내용이 있어요. 추가하거나 ✕로 닫아 주세요');
   clearSel();
 }
 
@@ -811,6 +816,7 @@ function openFeedback(fid) {
   if (next.editMode) next.editSeed = f.edit;
   sel = next;
   memo.value = f.edit ?? f.memo;
+  reason.value = f.reason || '';
   renderSel();
   showBar(true);
 }
@@ -823,6 +829,7 @@ function toggleEdit() {
   sel.editMode = !sel.editMode;
   sel.editSeed = sel.editMode ? spanText(wordsBetween(sel.a, sel.b)) : '';
   memo.value = sel.editSeed;
+  if (!sel.editMode) reason.value = '';
   renderSel();
   memo.focus();
   if (sel.editMode) memo.setSelectionRange(memo.value.length, memo.value.length);
@@ -864,6 +871,8 @@ function saveSel() {
   f.memo = edit != null ? '' : memo.value.trim();
   if (edit != null) f.edit = edit;
   else delete f.edit;
+  if (edit != null && reason.value.trim()) f.reason = reason.value.trim();
+  else delete f.reason;
   f.info = describe(d);
   clearSel();
   afterChange();
@@ -1055,6 +1064,7 @@ function readingGuide() {
   ];
   if (fb.some((f) => f.edit == null)) L.push('- → 뒤가 그 부분에 대한 요청이다. 짚은 범위 안에서만 고친다.');
   if (fb.some((f) => f.edit != null)) L.push('- "바꾸기"는 화살표 오른쪽 글자 그대로 바꾸고, "지우기"는 그 부분을 지운다. "고친 뒤"는 바꾼 결과 문장이다.');
+  if (fb.some((f) => f.reason)) L.push('- "이유"는 왜 그렇게 고치는지다. 같은 지적이 다시 나오지 않게 할 규칙의 근거로 쓴다.');
   if (fb.some((f) => f.desc.type === 'box')) L.push('- 그림·PDF 영역은 위치(%)와 영역 안 글자로 찾는다. 직접 고칠 수 없으면 어디를 무엇으로 바꿀지 적는다.');
   if (state.ops.length) L.push('- [순서 변경]은 내용을 고친 뒤 위에서부터 차례로 적용한다.');
   L.push(
@@ -1078,6 +1088,7 @@ function buildBundle() {
         if (i.ctx) L.push(`   ${i.ctx}`);
         const after = afterText(f);
         if (after) L.push(`   고친 뒤: "${after}"`);
+        if (f.reason) L.push(`   → 이유: ${f.reason}`);
       } else {
         if (i.quote) L.push(`   ${i.quoteLabel ? i.quoteLabel + ': ' : ''}"${i.quote}"`);
         if (i.ctx) L.push(`   ${i.ctx}`);
@@ -1434,6 +1445,7 @@ $('sel-save').onclick = saveSel;
 $('sel-edit').onclick = toggleEdit;
 $('sel-del').onclick = deleteSel;
 memo.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); saveSel(); } });
+reason.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); saveSel(); } });
 $('sheet-close').onclick = () => { $('sheet').hidden = true; };
 $('sheet').addEventListener('click', (e) => { if (e.target.id === 'sheet') $('sheet').hidden = true; });
 
